@@ -1,10 +1,29 @@
+<!-- spec-baseline-commit: 6ea10ee6011f3fa8409c5fceb5bb0336801c20f5 -->
 # SnipClip — Exhaustive "As-Is" System Specification (`v2.1.0`)
 
-> **Document Scope & Ground-Truth Guarantee**: This specification documents the exact, verified **as-is** implementation of the `ddastoor/SnipClip` repository (`main`, version `2.1.0`, following completion of roadmap tasks `P0-1` through `P2-10`). Every file path, C struct, GTK widget hierarchy, TypeScript interface, CLI flag, GDBus call, Debian packaging rule, environment variable, and test assertion below has been verified directly against source files and live execution.
+> **Document Scope & Ground-Truth Guarantee**: This specification documents the exact, verified **as-is** implementation of the `ddastoor/SnipClip` repository (`main`, version `2.1.0`, baseline commit `6ea10ee6011f3fa8409c5fceb5bb0336801c20f5`). Every file path, C struct, GTK widget hierarchy, TypeScript symbol, CLI flag, GDBus call, Debian packaging rule, environment variable, CI workflow, and test assertion below has been verified directly against source files in the repository.
 
 ---
 
-## 1. Project Overview & Core Purpose
+## Table of Contents
+
+1. [System Overview & Purpose](#1-system-overview--purpose)
+2. [Tech Stack, Runtime & Dependencies](#2-tech-stack-runtime--dependencies)
+3. [Repository Structure & Module Inventory](#3-repository-structure--module-inventory)
+4. [System Architecture & Execution Lifecycle](#4-system-architecture--execution-lifecycle)
+5. [Data Architecture, Schemas & State Management](#5-data-architecture-schemas--state-management)
+6. [Interfaces, APIs, Routes, CLI & UI Surface](#6-interfaces-apis-routes-cli--ui-surface)
+7. [Core Domain Logic, Algorithms & Workflows](#7-core-domain-logic-algorithms--workflows)
+8. [Authentication, Authorization & Security Controls](#8-authentication-authorization--security-controls)
+9. [External Integrations & Third-Party Services](#9-external-integrations--third-party-services)
+10. [Configuration, Environment Variables & Feature Flags](#10-configuration-environment-variables--feature-flags)
+11. [Error Handling, Resilience & Observability](#11-error-handling-resilience--observability)
+12. [Build, Tooling, Testing & CI/CD Pipeline](#12-build-tooling-testing--cicd-pipeline)
+13. [Known Constraints, Quirk Behaviors & Technical Debt](#13-known-constraints-quirk-behaviors--technical-debt)
+
+---
+
+## 1. System Overview & Purpose
 
 **SnipClip** brings the **Microsoft Windows 11 Snipping Tool** workflow to Debian-based Linux distributions (**Debian 12 Bookworm**, **Debian 13 Trixie**, **Ubuntu 22.04 / 24.04 / 24.10 / 25.04**, **Kubuntu**, **Linux Mint 21/22**, **Pop!\_OS**, **Kali Linux**, **Zorin OS**, and **MX Linux**) with zero command-line configuration required for end users.
 
@@ -14,18 +33,18 @@ The repository implements a **dual-surface architecture** synchronized to a sing
    - Produces a stripped 64-bit C11 ELF executable (`/usr/bin/snipclip`, `129,240` bytes, compiled from 8 C11 modules in `native/src/*.c` with GTK 3, Cairo, GdkPixbuf, GIO/GDBus, and `libX11`) packaged inside an `xz`-compressed Debian binary archive (`snipclip_2.1.0_amd64.deb`, `59,992` bytes).
    - **Zero interpreted runtime dependencies**: `/usr/bin/snipclip` contains no Python, Node.js, or Electron runtime; `python3` is used only at build time (`scripts/generate_icons.py`) and in the integration test suite (`linux/tests/test_native_elf_and_deb.py`).
    - **Automatic GUI Startup Display Detection & 1:1 Capture Plan**: Prior to calling `gtk_init_check()`, the binary executes a 7-tier cascade across `XDG_SESSION_TYPE`, `WAYLAND_DISPLAY`, `DISPLAY`, `loginctl`, `$XDG_RUNTIME_DIR/wayland-*` (or `/run/user/<uid>/wayland-*`), and `/tmp/.X11-unix/X*` sockets, bootstraps `GDK_BACKEND` / `WAYLAND_DISPLAY` / `XDG_RUNTIME_DIR` / `DISPLAY`, reconciles against the live `GdkDisplay` runtime type (`GdkWaylandDisplay` vs `GdkX11Display`), and executes `sc_wayland_capture_plan()` matching the reported `capture_driver` 1:1.
-   - **Windows 11 Snipping Tool UX, Persistence, HiDPI & Global Hotkeys**: Opens in a compact **`460×200` px** launcher window (or starts hidden via `--background`); persists user preferences (`snip_mode`, `delay_seconds`, `custom_shortcut`) atomically in `$XDG_CONFIG_HOME/snipclip/config.ini`; registers system-wide `PrintScreen` + custom capture hotkeys via X11 `XGrabKey` and async Wayland `org.freedesktop.portal.GlobalShortcuts`; supports **4 snip modes** (`Rectangle`, `Window`, `Fullscreen`, `Freeform` lasso) with HiDPI logical-to-physical coordinate scaling (`sc_scale_rect_to_pixbuf`) and multi-monitor fullscreen (`GDK_FULLSCREEN_ON_ALL_MONITORS`), **4 delay timers** (`0s`, `3s`, `5s`, `10s`), **10 canvas tools** (`Pen`, `Highlighter`, `Eraser`, `Rect`, `Ellipse`, `Line`, `Arrow`, `Redact`, `Pixelate`/`Blur`, `Crop`), a draggable/rotatable **graduated Ruler** (`0°–180°` display with straight-edge stroke snapping), **Zoom** (`25%–400%`), **40-step Undo/Redo**, dual-layer **Clipboard persistence** (`GtkClipboard` + `wl-copy` or `xclip`), and **PNG/JPEG file export**.
+   - **Windows 11 Snipping Tool UX, Persistence, HiDPI & Global Hotkeys**: Opens in a compact **`460×200` px** launcher window (or starts resident and hidden via `--background`); persists user preferences (`snip_mode`, `delay_seconds`, `custom_shortcut`) atomically in `$XDG_CONFIG_HOME/snipclip/config.ini`; registers system-wide `PrintScreen` and custom capture hotkeys via X11 `XGrabKey` and async Wayland `org.freedesktop.portal.GlobalShortcuts`; supports **4 snip modes** (`Rectangle`, `Window`, `Fullscreen`, `Freeform` lasso) with HiDPI logical-to-physical coordinate scaling (`sc_scale_rect_to_pixbuf`) and multi-monitor fullscreen (`GDK_FULLSCREEN_ON_ALL_MONITORS`), **4 delay timers** (`0s`, `3s`, `5s`, `10s`), **10 canvas tools** (`Pen`, `Highlighter`, `Eraser`, `Rect`, `Ellipse`, `Line`, `Arrow`, `Redact`, `Pixelate`/`Blur`, `Crop`), a draggable/rotatable **graduated Ruler** (`0°–180°` in native C with straight-edge stroke snapping), **Zoom** (`25%–400%`), **40-step Undo/Redo**, dual-layer **Clipboard persistence** (`GtkClipboard` + `wl-copy` or `xclip`), and **PNG/JPEG file export**.
 
 2. **Interactive React 19 + TypeScript Web Workbench (`src/`, `tests/`, `index.html`, `public/`)**:
    - A client-side Vite 6 Single-Page Application (SPA) styled with Tailwind CSS v4 that runs completely in the browser with **zero backend server**.
    - Provides three interactive sections verified by an automated 18-test Vitest + React Testing Library suite (`tests/web-workbench.test.tsx`):
-     1. **Snipping Studio (`src/components/SnipStudio.tsx`)**: A live HTML5 `<canvas>` simulation of the `460×200` launcher, simulated `1120×620` Debian 12 desktop (`src/utils/desktopScene.ts`), fullscreen capture overlay, all 4 snip modes, delay countdowns, all 10 annotation tools + ruler (including wheel `±5°` rotation) + crop + `25%–400%` zoom (`Ctrl+Wheel` + toolbar) + 30-step undo/redo, `localStorage`-backed `PrintScreen` / custom shortcut recorder, honest clipboard export feedback, and PNG/JPEG download toggle.
-     2. **Display Detection Explorer (`src/components/DisplayDetectionPanel.tsx`)**: Interactive simulator for testing how session environment variables (`XDG_SESSION_TYPE`, `WAYLAND_DISPLAY`, `DISPLAY`, `XDG_CURRENT_DESKTOP`) and optional helper binaries (`xdg-desktop-portal`, `grim`, `wl-copy`, `xclip`, `spectacle`, `gnome-screenshot`) resolve SnipClip's startup capture and clipboard pipeline, coupled live to the Snipping Studio's simulated desktop.
+     1. **Snipping Studio (`src/components/SnipStudio.tsx`)**: A live HTML5 `<canvas>` simulation of the `460×200` launcher, simulated `1120×620` Debian 12 desktop (`src/utils/desktopScene.ts`), fullscreen capture overlay, all 4 snip modes, delay countdowns, all 10 annotation tools + ruler (angle slider `0°–179°` and wheel `±5°` rotation) + crop + `25%–400%` zoom (`Ctrl/Cmd+Wheel` + toolbar buttons) + 30-step undo/redo, `localStorage`-backed `PrintScreen` / custom shortcut recorder, honest clipboard export feedback, and PNG/JPEG download toggle.
+     2. **Display Detection Explorer (`src/components/DisplayDetectionPanel.tsx`)**: Interactive simulator for testing how session environment variables (`XDG_SESSION_TYPE`, `WAYLAND_DISPLAY`, `DISPLAY`, `XDG_CURRENT_DESKTOP`) and 6 optional helper toggles (`xdg-desktop-portal`, `grim`, `wl-copy`, `xclip`, `spectacle`, `gnome-screenshot`) resolve SnipClip's startup capture and clipboard pipeline, coupled live to the Snipping Studio's simulated desktop.
      3. **Debian Package & GitHub Release Showcase (`src/components/DebReleaseSection.tsx`)**: Displays canonical `ddastoor/SnipClip` `src/data/releaseInfo.json` metadata, outbound links to [`github.com/ddastoor/SnipClip/releases`](https://github.com/ddastoor/SnipClip/releases), interactive GitHub tag-to-`.deb` version sync preview, inspectable `DEBIAN/control` / verbatim `?raw` `release-deb.yml` / 16-file `.deb` file tree tabs, and a magic-byte verified (`!<arch>\n` + `debian-binary`) `.deb` and `SHA256SUMS` downloader (`src/utils/debDownload.ts`) backed by embedded base64 (`debBase64`) with static `/releases/snipclip_2.1.0_amd64.deb` fallback.
 
 ---
 
-## 2. Tech Stack, Versions & Runtime Requirements
+## 2. Tech Stack, Runtime & Dependencies
 
 ### 2.1 Toolchain & Library Versions: Local / CI Host vs. Official Release Container
 
@@ -41,30 +60,35 @@ The repository implements a **dual-surface architecture** synchronized to a sing
 | **GdkPixbuf (`gdk-pixbuf-2.0`)** | `2.42.10` | `2.42.10` | Raster pixel buffers, cropping, PNG/JPEG encoding/decoding |
 | **X11 Client Library (`x11`)** | `1.8.7` (`libx11-dev` / `libx11-6`) | `1.8.4` (`libx11-dev` / `libx11-6`) | Direct `_NET_CLIENT_LIST_STACKING` window snapping & root `XGrabKey` hotkeys |
 | **Debian Packager** | `dpkg-deb` `1.22.x` (forced `-Zxz --uniform-compression`) | `dpkg-deb` `1.21.22` (`-Zxz --uniform-compression`) | Builds `snipclip_2.1.0_amd64.deb` without Ubuntu's default `zstd` compression |
-| **Headless X Server** | `Xvfb` + `xauth` | Installed in `.github/workflows/ci.yml` (`ubuntu-latest`) | Executes `make -C native test-gtk`, `--print-ui-metrics`, and X11 `XGrabKey` collision tests |
+| **Headless X Server** | `Xvfb` + `xauth` | Installed in `.github/workflows/ci.yml` (`ubuntu-latest`); omitted in `debian:bookworm` release container | Executes `make -C native test-gtk`, `--print-ui-metrics`, and X11 `XGrabKey` collision tests |
 | **Python** | `Python 3.12` (stdlib only: `zlib`, `struct`, `unittest`, `ctypes`, `xml.etree`) | `Python 3.11.x` (Debian Bookworm `python3`) | Build-time PNG icon generator & 10-test ELF/`.deb` integration runner |
-| **Node.js & npm** | Node.js `v22.x LTS`, `npm` | Node.js `22` (`actions/setup-node@v4` in `ci.yml`) | Web Workbench dev server, production bundle, `node:test`, and `vitest` UI runner |
+| **Node.js & npm** | Node.js `v22.x LTS`, `npm` | Node.js `22` (`actions/setup-node@v4` in `ci.yml`; omitted in `release-deb.yml`) | Web Workbench dev server, production bundle, `node:test`, and `vitest` UI runner |
 
 > [!IMPORTANT]
 > **ABI Portability Distinction (`GLIBC_2.38` vs `GLIBC_2.36`)**: Because `public/releases/snipclip_2.1.0_amd64.deb` currently committed in Git (`sha256: 87b2b61881d43014bc293e64d20b1a5fd43aad6836a507b9cd8b1bb424592eb4`, `59,992` bytes, built `2026-11-25T11:40:18Z`) was built on a `GLIBC 2.39` host with `-D_FORTIFY_SOURCE=2`, `objdump -T` shows its embedded `/usr/bin/snipclip` (`129,240` bytes) references `GLIBC_2.38`. Consequently, the in-repo `.deb` binary executes natively on Ubuntu 24.04+, Zorin OS, Mint 22, and Debian 13+, whereas official GitHub Release `.deb` assets built by `.github/workflows/release-deb.yml` inside `debian:bookworm` cap symbols at `<= GLIBC_2.36` so they also run on Debian 12 and Ubuntu 22.04.
 
 ### 2.2 Web Workbench `package.json` Dependencies
 
-No lockfile (`package-lock.json`, `pnpm-lock.yaml`, or `yarn.lock`) is committed to the repository; CI installs via `npm install --no-package-lock --no-audit --no-fund` when `package-lock.json` is absent.
+Manifest metadata (`package.json` lines 1–5): `"name": "snipclip"`, `"private": true`, `"version": "2.1.0"`, `"type": "module"`. No lockfile (`package-lock.json`, `pnpm-lock.yaml`, or `yarn.lock`) is committed to the repository; CI installs via `npm install --no-package-lock --no-audit --no-fund` when `package-lock.json` is absent.
 
-**Runtime `dependencies` (`package.json` lines 15–19)**:
-- `react`: `^19.0.0` — UI component rendering (`StrictMode`, hooks).
-- `react-dom`: `^19.0.0` — DOM root mounting (`createRoot`).
-- `lucide-react`: `^0.511.0` — Crisp vector toolbar and action icons across `Header.tsx`, `DebReleaseSection.tsx`, and `SnipStudio.tsx`.
-
-**Development `devDependencies` (`package.json` lines 20–34)**:
-- `vite`: `^6.2.0` — Dev server (`port: 3000`) and Rollup-based static asset bundler (`dist/`).
-- `@vitejs/plugin-react`: `^4.4.1` — React Fast Refresh / JSX transform plugin for Vite.
-- `tailwindcss`: `^4.1.0` & `@tailwindcss/vite`: `^4.1.0` — CSS-first Tailwind v4 utility engine (`@import "tailwindcss";` in `src/index.css`).
-- `typescript`: `~5.8.2` — Static typechecker (`tsc --noEmit` via `npm run lint`).
-- `tsx`: `^4.19.0` — TypeScript execution wrapper used to run `node:test` (`npx --yes tsx --test src/utils/snipEngine.test.ts`).
-- `vitest`: `^5.1.1`, `@testing-library/react`: `^16.3.3`, `@testing-library/dom`: `^10.4.2`, `jsdom`: `^31.0.1` — Headless React 19 DOM/UI test suite (`npm run test:ui`).
-- `@types/node`: `^22.14.0`, `@types/react`: `^19.0.0`, `@types/react-dom`: `^19.0.0` — TypeScript ambient definitions.
+| Category | Package | Version Constraint | Concrete Role in Codebase |
+| :--- | :--- | :--- | :--- |
+| **Runtime (`dependencies`, L15–19)** | `lucide-react` | `^0.511.0` | Vector toolbar and UI icons across `Header.tsx`, `SnipStudio.tsx`, `DisplayDetectionPanel.tsx`, and `DebReleaseSection.tsx` |
+| **Runtime (`dependencies`, L15–19)** | `react` | `^19.0.0` | UI component rendering (`StrictMode`, hooks, refs, memos) |
+| **Runtime (`dependencies`, L15–19)** | `react-dom` | `^19.0.0` | Browser DOM mounting (`createRoot` in `src/main.tsx`) |
+| **Dev/Build (`devDependencies`, L20–34)** | `@tailwindcss/vite` | `^4.1.0` | Vite CSS-first Tailwind v4 integration plugin |
+| **Dev/Test (`devDependencies`, L20–34)** | `@testing-library/dom` | `^10.4.2` | DOM query/assertion peer dependency for React Testing Library |
+| **Dev/Test (`devDependencies`, L20–34)** | `@testing-library/react` | `^16.3.3` | Headless React 19 UI rendering, `fireEvent`, and `cleanup` in `tests/` |
+| **Dev/Types (`devDependencies`, L20–34)** | `@types/node` | `^22.14.0` | Node.js ambient TypeScript types (`node:test`, `fs`, `path`, `crypto`) |
+| **Dev/Types (`devDependencies`, L20–34)** | `@types/react` | `^19.0.0` | React 19 TypeScript type declarations |
+| **Dev/Types (`devDependencies`, L20–34)** | `@types/react-dom` | `^19.0.0` | React DOM TypeScript type declarations |
+| **Dev/Build (`devDependencies`, L20–34)** | `@vitejs/plugin-react` | `^4.4.1` | React JSX transform & Fast Refresh plugin for Vite 6 |
+| **Dev/Test (`devDependencies`, L20–34)** | `jsdom` | `^31.0.1` | Headless browser DOM runtime for Vitest (`vite.config.ts`) |
+| **Dev/Build (`devDependencies`, L20–34)** | `tailwindcss` | `^4.1.0` | Tailwind CSS v4 utility engine (`@import "tailwindcss";` in `src/index.css`) |
+| **Dev/Test (`devDependencies`, L20–34)** | `tsx` | `^4.19.0` | TypeScript execution runner for `node:test` (`src/utils/snipEngine.test.ts`) |
+| **Dev/Lint (`devDependencies`, L20–34)** | `typescript` | `~5.8.2` | Static typechecker (`tsc --noEmit` via `npm run lint`) |
+| **Dev/Build (`devDependencies`, L20–34)** | `vite` | `^6.2.0` | Dev server (`0.0.0.0:3000`) and Rollup static asset bundler (`dist/`) |
+| **Dev/Test (`devDependencies`, L20–34)** | `vitest` | `^5.1.1` | Headless UI test runner (`npm run test:ui`) |
 
 ### 2.3 Local Debian / Ubuntu `apt` Prerequisites
 
@@ -81,9 +105,9 @@ No lockfile (`package-lock.json`, `pnpm-lock.yaml`, or `yarn.lock`) is committed
 
 ---
 
-## 3. Annotated Repository Map
+## 3. Repository Structure & Module Inventory
 
-`scripts/build-deb.sh`, `scripts/generate_icons.py`, and `scripts/run-tests.sh` carry executable file mode **`100755`** in Git (`git ls-files --stage`), while all source, packaging, and documentation files carry `100644`.
+Git tracks **56** files in `HEAD` (`git ls-files`): `scripts/build-deb.sh`, `scripts/generate_icons.py`, and `scripts/run-tests.sh` carry executable file mode **`100755`**, while the remaining `53` source, packaging, test, artifact, and documentation files carry **`100644`**.
 
 ```text
 SnipClip/
@@ -112,12 +136,12 @@ SnipClip/
 │   │   ├── display_detect.c                # Environment/socket/loginctl cascade, GDK_BACKEND bootstrap, wlroots+grim capture plan, \u00XX-escaped JSON formatter, %f / file:// URI decoder
 │   │   ├── editor_canvas.c                 # Cairo custom GtkDrawingArea annotation engine, alpha-preserving 10x10 pixelate mosaic, graduated ruler, crop overlay, 40-slot undo/redo stacks
 │   │   ├── geometry.c                      # Pure C11 math implementation (clamped rect normalization, HiDPI rect scaling, polygon bbox/raycast, arrow wings, ruler fit/snap, window sizing)
-│   │   ├── global_hotkey.c                 # Root XGrabKey across NumLock/CapsLock masks behind X11 error trap + async GDBus GlobalShortcuts session with ref-counted HkBox
-│   │   ├── main.c                          # CLI parser (--background, etc.), config.ini load/save, GTK startup, CSS, 460x200 launcher & editor UI, shortcut recorder, GError file dialogs
-│   │   └── overlay.c                       # Undecorated all-monitors fullscreen Cairo overlay, HiDPI logical->physical scaling, mode switcher pill, even-odd dim cutout, Wayland window recapture
+│   │   ├── global_hotkey.c                 # Root XGrabKey across NumLock/CapsLock masks behind X11 error trap + async GDBus GlobalShortcuts session with atomic ref-counted HkBox
+│   │   ├── main.c                          # CLI parser (--background, --mode, --delay, --shortcut, --capture-now, --detect-display, --print-ui-metrics), config.ini load/save, GTK startup, CSS, 460x200 launcher & editor UI, shortcut recorder, GError file dialogs
+│   │   └── overlay.c                       # Undecorated all-monitors fullscreen Cairo overlay, HiDPI logical-to-physical scaling, mode switcher pill, even-odd dim cutout, Wayland window recapture
 │   ├── tests/
-│   │   ├── test_editor_gtk.c               # Headless GTK 3 / Cairo canvas test binary (7 suites, 309 checks across all 10 tools, alpha pixelate, 40-step undo eviction, ruler snap, crop)
-│   │   └── test_native.c                   # Headless pure-C11 unit test binary (7 suites, 139 assert() checks) linked with -lm only (zero GTK/X11 dependencies)
+│   │   ├── test_editor_gtk.c               # Headless GTK 3 / Cairo canvas test binary (7 suites, 309 runtime CHECK() verifications across all 10 tools, alpha pixelate, 40-step undo eviction, ruler snap, crop)
+│   │   └── test_native.c                   # Headless pure-C11 unit test binary (7 suites, 139 static assert() statements) linked with -lm only (zero GTK/X11 dependencies)
 │   └── Makefile                            # Builds build/snipclip (stripped), build/test_snipclip_native (-lm), and build/test_editor_gtk (test-gtk target)
 ├── packaging/
 │   ├── snipclip.desktop                    # Freedesktop launcher (`Exec=snipclip %f`) + 3 desktop context actions (RectSnip, WindowSnip, FullSnip)
@@ -150,31 +174,31 @@ SnipClip/
 │   └── vite-env.d.ts                       # Vite client ambient types (`/// <reference types="vite/client" />`) enabling `?raw` asset imports
 ├── tests/
 │   ├── setup.ts                            # Vitest jsdom setup: deterministic CanvasRenderingContext2D & pointer-capture polyfills + strict zero-console.error enforcement
-│   └── web-workbench.test.tsx              # 18-test Vitest + React Testing Library UI suite covering all data-testid hooks, 400% zoom, ruler wheel, PNG/JPEG export, clipboard fallbacks, and .deb tabs
+│   └── web-workbench.test.tsx              # 18-test Vitest + React Testing Library UI suite covering all 14 data-testid hooks, 400% zoom, ruler wheel, PNG/JPEG export, clipboard fallbacks, and .deb tabs
 ├── dist/                                   # [GITIGNORED] Vite production build output (`dist/index.html`, `dist/assets/*`, copied `public/*`)
 ├── node_modules/                           # [GITIGNORED] Installed npm packages
 ├── .env.example                            # Sanitized environment variable reference template (documents runtime/build/CI/Vite variables)
 ├── .gitignore                              # Ignores node_modules/, dist/, native/build/, __pycache__/, *.py[cod], .DS_Store, *.swp, .env, .env.* (except !.env.example)
 ├── index.html                              # Vite HTML entry shell loading Google Fonts (`Plus Jakarta Sans`, `JetBrains Mono`) and `/src/main.tsx`
-├── metadata.json                           # Sanitized project metadata file (`majorCapabilities: []`)
+├── metadata.json                           # Sanitized project metadata file (`requestFramePermissions: []`, `majorCapabilities: []`)
 ├── package.json                            # Web Workbench manifest (`version: "2.1.0"`, `"type": "module"`, 7 npm scripts including `test` and `test:ui`)
 ├── README.md                               # Public-facing overview, graphical `.deb` install instructions, and build/test quickstart
-├── SPEC.md                                 # This exhaustive "As-Is" System Specification
+├── SPEC.md                                 # Exhaustive "As-Is" System Specification
 ├── todo.md                                 # Actionable continuation tracker, completed roadmap ledger, and guardrails log
-├── tsconfig.json                           # TypeScript ~5.8.2 compiler config (`strict: true`, `noEmit: true`, `moduleResolution: "bundler"`, `@/*` path alias)
+├── tsconfig.json                           # TypeScript ~5.8.2 compiler config (`strict: true`, `noEmit: true`, `moduleResolution: "bundler"`, `include: ["src"]`, `@/*` path alias)
 ├── VERSION                                 # Single-line canonical semantic version source of truth (`2.1.0\n`)
 └── vite.config.ts                          # Vite 6 + Vitest config (`react()`, `tailwindcss()`, `@` alias, `port: 3000`, `host: '0.0.0.0'`, `jsdom` test runner)
 ```
 
 ---
 
-## 4. System Architecture & Execution Flows
+## 4. System Architecture & Execution Lifecycle
 
 ### 4.1 Component Architecture Diagram
 
 ```mermaid
-graph TD
-    subgraph Shared_Truth["Version & Artifact Synchronization"]
+flowchart TD
+    subgraph Shared_Truth["Version, Packaging & CI Synchronization"]
         VER["VERSION (2.1.0)"]
         BLD["scripts/build-deb.sh"]
         ICONS["scripts/generate_icons.py"]
@@ -182,12 +206,14 @@ graph TD
         DEB["public/releases/snipclip_2.1.0_amd64.deb"]
         SUMS["public/releases/SHA256SUMS"]
         RJSON["src/data/releaseInfo.json (includes debBase64)"]
-        YML[".github/workflows/release-deb.yml"]
+        CIYML[".github/workflows/ci.yml"]
+        RELYML[".github/workflows/release-deb.yml"]
+        TESTSH["scripts/run-tests.sh"]
     end
 
     subgraph Native_GTK_App["Native Linux Desktop App (/usr/bin/snipclip)"]
         MAIN["native/src/main.c (CLI + GtkWindow + File/Shortcut Dialogs)"]
-        CFG["native/src/config_store.c ($XDG_CONFIG_HOME/snipclip/config.ini)"]
+        CFG["native/src/config_store.c (config.ini)"]
         DDET["native/src/display_detect.c (7-Tier Cascade + Capture Plan)"]
         GEOM["native/src/geometry.c (Pure C11 Math, Sizing & HiDPI Scale)"]
         CAP["native/src/capture_backend.c (Capture + Window Tree + Clipboard)"]
@@ -197,7 +223,7 @@ graph TD
     end
 
     subgraph Linux_OS_Interfaces["Linux Desktop & Session Services"]
-        PORTAL["GDBus org.freedesktop.portal.{Screenshot,GlobalShortcuts}"]
+        PORTAL["GDBus org.freedesktop.portal (Screenshot & GlobalShortcuts)"]
         WL_CLI["Wayland Helpers (grim / spectacle / gnome-screenshot / wl-copy)"]
         X11_LIB["libX11 (_NET_CLIENT_LIST_STACKING + XGrabKey) + GDK Root + xclip"]
         LOGINCTL["systemd loginctl + Wayland/X11 UNIX Sockets"]
@@ -220,6 +246,9 @@ graph TD
     BLD --> DEB
     BLD --> SUMS
     BLD --> RJSON
+    CIYML --> BLD
+    CIYML --> TESTSH
+    RELYML --> BLD
 
     VHDR --> MAIN
     MAIN --> CFG
@@ -240,8 +269,8 @@ graph TD
     HK --> X11_LIB
 
     RJSON --> APP
-    YML -. "?raw import" .-> DEBSEC
-    DEB -. "Fallback fetch(/releases/...)" .-> DDOWN
+    RELYML -. "?raw import" .-> DEBSEC
+    DEB -. "Fallback fetch" .-> DDOWN
     APP --> HDR
     APP --> STUDIO
     APP --> DPANEL
@@ -281,18 +310,23 @@ sequenceDiagram
 
     User->>Main: Click + New or press global/window PrintScreen / custom shortcut
     alt Delay > 0s (3s / 5s / 10s; Esc cancels)
-        Main->>Main: g_timeout_add(1000, on_countdown_tick) updates button "Snip in Ns..."
+        Main->>Main: g_timeout_add(1000, on_countdown_tick) updates button label
     end
-    Main->>Main: begin_capture_sequence() hides visible window, flushes GTK events, waits settle delay
+    Main->>Main: begin_capture_sequence() hides visible window, pumps GTK events, waits 200ms/40ms settle delay
     alt Wayland + Initial Window Mode (SC_MODE_WINDOW)
-        Main->>Cap: sc_capture_desktop_pixbuf(session, true, ox, oy) (Interactive Portal)
-        Cap-->>Main: Window GdkPixbuf (bypasses overlay directly to on_snip_completed)
+        Main->>Cap: sc_capture_wayland_window_interactive() (Interactive Portal)
+        alt Portal returns window pixbuf
+            Cap-->>Main: Window GdkPixbuf -> on_snip_completed()
+        else Cancelled or NULL
+            Main->>Cap: Fall through to sc_capture_desktop_pixbuf(session, false, ox, oy)
+            Main->>Ovl: sc_launch_capture_overlay() (downgrades Window->Rectangle if window_count == 0)
+        end
     else Full-Desktop Grab + Interactive Overlay
         Main->>Cap: sc_capture_desktop_pixbuf(session, false, ox, oy) via sc_wayland_capture_plan() / GDK root union
         opt X11 Session (regardless of initial snip_mode)
             Main->>Cap: sc_enumerate_x11_windows(wins, 128) via _NET_CLIENT_LIST_STACKING
         end
-        Main->>Ovl: sc_launch_capture_overlay(desktop, ox, oy, mode, wins, win_count, ..., on_window_recapture)
+        Main->>Ovl: sc_launch_capture_overlay(desktop, ox, oy, mode, wins, win_count, on_window_recapture)
         Ovl->>User: All-monitors fullscreen Cairo scrim + HiDPI logical-to-physical mapping
         User->>Ovl: Drag Rectangle / Click X11 Window (or Wayland Portal recapture) / Freeform Lasso / Fullscreen
         Ovl->>Main: on_snip_completed(cropped_pixbuf, mode, app)
@@ -333,185 +367,84 @@ sequenceDiagram
     Script->>Repo: 5. Base64-encode .deb + metadata -> src/data/releaseInfo.json
 ```
 
-### 4.4 Detailed Application Lifecycle Walkthrough
+### 4.4 Detailed Application Lifecycle & Concurrency Model
 
 #### Native GTK 3 Binary (`native/src/main.c`)
-1. **Process Identity, `config.ini` Load & Resilient CLI Parsing (`main`, lines 1511–1586)**:
+1. **Process Identity, `config.ini` Load & Resilient CLI Parsing (`main.c:1511–1586`)**:
    - Sets `g_set_prgname("snipclip")` and `g_set_application_name("SnipClip")` so Wayland compositors and X11 window managers match `StartupWMClass=snipclip` in `snipclip.desktop`.
    - Initializes `ScConfig` defaults (`rectangle`, `0s`, `Ctrl+Shift+S`), resolves `$XDG_CONFIG_HOME/snipclip/config.ini` (fallback `~/.config/snipclip/config.ini`) via `sc_config_default_path()`, and silently loads saved preferences via `sc_config_load()` **before** parsing `argv` so explicit CLI flags override disk settings for that run without overwriting `config.ini`.
-   - Iterates `argv[1..argc-1]` handling `-h`/`--help`, `-v`/`--version`, `--detect-display`, `--print-ui-metrics`, `--capture-now`, `--background`, `-m`/`--mode[=]` (`rectangle|window|fullscreen|freeform`), `-d`/`--delay[=]` (`0|3|5|10`), and `--shortcut[=]` (supporting human specs including `Ctrl++`, `Ctrl+Plus`, `Ctrl+-`, `PrtSc`, and GTK `<Control><Shift>s` syntax, while rejecting reserved editor chords like `Ctrl+Z`/`Ctrl+Y`/`Ctrl+C`/`Ctrl+S`/`Ctrl+O`/`Ctrl+N`).
-   - Unknown flags starting with `-` are silently ignored; positional arguments pass through `sc_normalize_launcher_path()` (ignoring `%f`/`%F`/`%u`/`%U`/`%i`/`%c`/`%k`, stripping `file://` and `file://localhost/`, and decoding `%XX` hex escapes).
+   - Iterates `argv[1..argc-1]` handling `-h`/`--help`, `-v`/`--version`, `--detect-display`, `--print-ui-metrics`, `--capture-now`, `--background`, `-m`/`--mode[=]` (`rectangle|window|fullscreen|freeform`), `-d`/`--delay[=]` (`0|3|5|10`), and `--shortcut[=]` (supporting human specs including `Ctrl++`, `Ctrl+Plus`, `Ctrl+-`, `PrtSc`, and GTK `<Control><Shift>s` syntax, while rejecting reserved editor chords `Ctrl+Z`, `Ctrl+Shift+Z`, `Ctrl+Y`, `Ctrl+C`, `Ctrl+S`, `Ctrl+N`, and `Ctrl+O`).
+   - Unknown flags starting with `-` are silently ignored; the first positional argument passes through `sc_normalize_launcher_path()` (ignoring `%f`/`%F`/`%u`/`%U`/`%i`/`%c`/`%k`, stripping `file://` and `file://localhost/`, and decoding `%XX` hex escapes), while subsequent positional arguments are ignored.
    - `--help` and `--version` print to `stdout` and return `0` immediately before OS display probing or GTK initialization.
 2. **7-Tier Pre-GTK Display Detection (`sc_detect_display_session`, `display_detect.c`)**:
-   - Discovers candidate Wayland UNIX sockets (`wayland-[0-9]*`, skipping `*.lock`, verified with `S_ISSOCK`) in `$XDG_RUNTIME_DIR` or `/run/user/<uid>` and X11 UNIX sockets (`X[0-9]+`, `S_ISSOCK`) in `/tmp/.X11-unix`.
+   - Discovers candidate Wayland UNIX sockets (`wayland-[0-9]*`, skipping `*.lock`, verified with `stat()` + `S_ISSOCK`) in `$XDG_RUNTIME_DIR` or `/run/user/<uid>` and X11 UNIX sockets (`X[0-9]+`, `S_ISSOCK`) in `/tmp/.X11-unix`.
    - Evaluates `sc_detect_display_session_custom()` in strict priority order:
      1. `XDG_SESSION_TYPE == "wayland"` -> `SC_PROTO_WAYLAND` (with socket backfill).
      2. `XDG_SESSION_TYPE == "x11"` -> `SC_PROTO_X11` (with socket backfill).
      3. `WAYLAND_DISPLAY != ""` -> `SC_PROTO_WAYLAND` (resolves XWayland ambiguity).
      4. `DISPLAY != ""` **and** `loginctl_type != "wayland"` -> `SC_PROTO_X11` (prioritizes explicit X11 `DISPLAY` over stale Wayland sockets unless `loginctl` confirms Wayland).
      5. `loginctl_type` is `"wayland"` or `"x11"` -> matching protocol + socket backfill.
-     6. Discovered live Wayland UNIX socket (`wayland-0`) -> `SC_PROTO_WAYLAND` (handles stripped GUI installer launches).
+     6. Discovered live Wayland UNIX socket (`wayland-0`) -> `SC_PROTO_WAYLAND` (handles stripped GUI launcher environments).
      7. Discovered live X11 UNIX socket (`/tmp/.X11-unix/X0`) -> `SC_PROTO_X11`.
      8. Fallback -> `SC_PROTO_HEADLESS` (`gdk_backend = "broadway"`).
    - If `--detect-display` was passed, formats JSON via `sc_format_display_session_json()` (escaping quotes, backslashes, and `< 0x20` control bytes as `\u00XX`), prints to `stdout`, and exits `0`.
-3. **Environment Bootstrap, `gtk_init_check` Reconciliation & Global Hotkeys (`main.c` lines 1597–1695)**:
-   - `sc_bootstrap_display_env()` sets `GDK_BACKEND` (`"wayland,x11"` or `"x11"`) when unset and backfills blank `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, or `DISPLAY`.
-   - Calls `gtk_init_check(&argc, &argv)` (exits `1` with error on `stderr` if unreachable), reconciles session state against `G_OBJECT_TYPE_NAME(gdk_display_get_default())` via `sc_reconcile_with_gdk_backend_name()`, and silences benign zero-monitor `gdk_monitor_get_scale_factor` warnings on headless/nested Wayland compositors.
+3. **Environment Bootstrap, `gtk_init_check` Reconciliation & Global Hotkeys (`main.c:1597–1695`)**:
+   - `sc_bootstrap_display_env()` sets `GDK_BACKEND` (`"wayland,x11"` or `"x11"`) only when unset/empty and backfills blank `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, or `DISPLAY`.
+   - Calls `gtk_init_check(&argc, &argv)` (prints error to `stderr` and exits `1` if unreachable), reconciles session state against `G_OBJECT_TYPE_NAME(gdk_display_get_default())` via `sc_reconcile_with_gdk_backend_name()`, and installs `quiet_monitorless_gdk_log` on `"Gdk"` `G_LOG_LEVEL_CRITICAL` when `gdk_display_get_n_monitors(disp) == 0` to silence benign `gdk_monitor_get_scale_factor` messages on headless/nested Wayland compositors.
    - Registers system-wide capture hotkeys via `sc_global_hotkey_new()` + `sc_global_hotkey_bind()` (skipped during `--print-ui-metrics` so metrics remain instant and side-effect-free).
 4. **Dual-Mode Window Construction (`build_main_window`, `main.c`)**:
    - Loads `APP_CSS` at `GTK_STYLE_PROVIDER_PRIORITY_APPLICATION` and builds the 5-row vertical `GtkBox`:
-     - **Row 1 (`cmd_bar`)**: `+ New` button, Mode `GtkComboBoxText`, Delay `GtkComboBoxText`, expanding spacer, `editor_actions_box` (`Undo`, `Redo`, `Copy`, `Save` — hidden in launcher mode via `hide_with_no_show_all`), `Open` button, and `⋯` `GtkMenuButton` popover (`Shortcut: ...`, `Close Current Snip`, `Display & Version`).
+     - **Row 1 (`cmd_bar`)**: `+ New` button, Mode `GtkComboBoxText`, Delay `GtkComboBoxText`, expanding spacer, `editor_actions_box` (`Undo`, `Redo`, `Copy`, `Save` — hidden in launcher mode via `hide_with_no_show_all`), `Open` button (visible in both launcher and editor modes), and `⋯` `GtkMenuButton` popover containing **5** buttons (`Open Image (Ctrl+O)` with trailing three-dot ellipsis, `Shortcut: <label>` with trailing three-dot ellipsis, `Close Current Snip`, a horizontal separator, `Display & Version (<PROTO> · v<VER>)`, and `Quit SnipClip`, which provides the GUI exit path when running in `--background` mode).
      - **Row 2 (`annot_scroll`)**: Horizontally scrollable (`GTK_POLICY_AUTOMATIC`, `GTK_POLICY_NEVER`) strip with 10 tool buttons (`Pen`, `Highlight`, `Eraser`, `Rect`, `Ellipse`, `Line`, `Arrow`, `Redact`, `Blur`, `Crop`), `Ruler` toggle, `GtkColorButton` (`#ef4444` default), `GtkScale` stroke width (`1..16`, default `3`), and `Clear Ink` — hidden in launcher mode.
      - **Row 3 (`crop_banner`)**: Contextual blue banner (`Apply Crop`, `Cancel`) — shown only when `has_img && sc_editor_is_crop_active()`.
      - **Row 4 (`scroll`)**: `GtkScrolledWindow` wrapping `ScEditorCanvas`'s `GtkDrawingArea`.
      - **Row 5 (`status_bar`)**: Session summary, status message, dimensions (`"W x H px"`), and zoom percentage (`"100%"`) — hidden in launcher mode.
-   - Computes initial window size via `sc_compute_window_size()`: `460×200` when empty; `clamp(image_w + 48, 560, 0.80 * workarea_w) × clamp(image_h + 136, 380, 0.80 * workarea_h)` when an image is loaded. When `--background` is passed, keeps `app->window` hidden until a snip completes or is cancelled from a previously visible window.
-5. **Teardown (`main.c` lines 1698–1703)**:
-   - Cancels pending countdown/grab timers on window destroy, unregisters X11 key grabs / closes Wayland GlobalShortcuts portal session via `sc_global_hotkey_free()`, and frees all pixbufs and 40-slot undo/redo buffers via `sc_editor_canvas_free()`.
+   - Computes initial window size via `sc_compute_window_size()`: `460×200` when empty; `clamp(image_w + 48, 560, 0.80 * workarea_w) × clamp(image_h + 136, 380, 0.80 * workarea_h)` when an image is loaded. When `--background` is passed, keeps `app->window` hidden until a snip completes or is cancelled from a previously visible window, and `on_window_delete` hides instead of destroying the window.
+5. **Teardown (`on_window_destroy` at `main.c:1075–1098` & Post-`gtk_main()` at `main.c:1698–1703`)**:
+   - On window destruction, `on_window_destroy()` (`main.c:1075–1098`) removes any active `countdown_timer_id` and `grab_timer_id` via `g_source_remove()`, frees `app->hotkey` via `sc_global_hotkey_free()`, nulls `app->window`, and calls `gtk_main_quit()`.
+   - After `gtk_main()` returns (`main.c:1698–1703`), `main()` guards against un-freed `app.hotkey` (e.g., if `window` was never destroyed), frees `app.editor` via `sc_editor_canvas_free()`, and returns `0`.
+
+#### Concurrency & Event-Loop Architecture
+- **Native GTK**: Single-threaded GLib/GTK main loop (`gtk_main()`). Periodic countdown ticks (`g_timeout_add(1000, on_countdown_tick, app)`), window hide settle delays (`200` ms when window was visible, `40` ms when hidden), Wayland window recapture delay (`150` ms), and X11/Wayland hotkey activation callbacks (`g_idle_add`) all execute on the GTK main thread. Synchronous Wayland Screenshot Portal capture (`capture_via_xdg_portal_gdbus`) runs a temporary nested `GMainLoop` bounded by `g_timeout_add`. Wayland `GlobalShortcuts` (`global_hotkey.c`) uses non-blocking async GDBus calls guarded by `GCancellable` and an atomic reference-counted `HkBox` (`g_atomic_int_inc` / `g_atomic_int_dec_and_test`) so late callbacks after `sc_global_hotkey_free()` never dereference freed state. Clipboard helper daemons (`wl-copy`, `xclip`) spawn asynchronously via `g_spawn_async_with_pipes` without `G_SPAWN_DO_NOT_REAP_CHILD`, allowing GLib to reap child processes automatically.
+- **Web Workbench**: Single-threaded browser event loop driven by React 19 state/refs, `useEffect` timers (`1000` ms countdown interval), `requestAnimationFrame`-free synchronous HTML5 `<canvas>` rendering, capture-phase `window` keyboard listeners, and a native `{ passive: false }` canvas `wheel` listener.
 
 #### Web Workbench (`src/main.tsx` -> `src/App.tsx`)
 1. `index.html` loads `Plus Jakarta Sans` and `JetBrains Mono` from Google Fonts and executes `/src/main.tsx`.
 2. `src/main.tsx` mounts `<StrictMode><App /></StrictMode>` into `#root`.
-3. `src/App.tsx` initializes `activePresetId`, `env`, and `bins` from `SESSION_PRESETS[0]` (`debian-gnome-wayland`), computes `detectedSession = useMemo(() => detectLinuxDisplaySession(env, bins), [env, bins])`, and passes `releaseData` (`src/data/releaseInfo.json`) plus `detectedSession` down to `Header`, `SnipStudio`, `DisplayDetectionPanel`, and `DebReleaseSection`.
+3. `src/App.tsx` initializes `activePresetId`, `env`, and `bins` from `SESSION_PRESETS[0]` (`debian-gnome-wayland`), computes `detectedSession = useMemo(() => detectLinuxDisplaySession(env, bins), [env, bins])`, and passes `releaseData` (`src/data/releaseInfo.json`) plus `detectedSession` down to `Header`, `SnipStudio`, `DisplayDetectionPanel`, and `DebReleaseSection`. Editing any env field or binary checkbox switches `activePresetId` to `'custom'`.
 4. `SnipStudio.tsx` reads `snipclip.printScreenEnabled` and `snipclip.customShortcut` from `window.localStorage`, renders `simulatedDesktop` via `renderSimulatedDebianDesktop()`, and attaches capture-phase `keydown` and `keyup` listeners on `window`.
 
 ---
 
-## 5. Module-by-Module Functional Breakdown
+## 5. Data Architecture, Schemas & State Management
 
-### 5.1 Native C Modules (`native/include/` & `native/src/`)
+### 5.1 Database Status
+**Not Applicable**: SnipClip uses **no SQL or NoSQL database**, ORM, migration framework, or remote state store in either the native Linux binary or the Web Workbench.
 
-#### 5.1.1 `native/include/snipclip_version.h`
-- **Role**: Compile-time version and release artifact constants rewritten on every `./scripts/build-deb.sh` run.
-- **Macros**: `SNIPCLIP_NAME` (`"SnipClip"`), `SNIPCLIP_PKG_NAME` (`"snipclip"`), `SNIPCLIP_VERSION` (`"2.1.0"`), `SNIPCLIP_DEB_ARCH` (`"amd64"`), `SNIPCLIP_DEB_FILENAME` (`"snipclip_2.1.0_amd64.deb"`), `SNIPCLIP_RELEASE_TAG` (`"v2.1.0"`).
-
-#### 5.1.2 `native/include/geometry.h` & `native/src/geometry.c`
-- **Role**: Zero-GTK, zero-X11 pure C11 geometric, HiDPI scaling, and layout math library (`-lm` only).
-- **Constants**: `SC_LAUNCHER_WIDTH = 460`, `SC_LAUNCHER_HEIGHT = 200`, `SC_EDITOR_MIN_WIDTH = 560`, `SC_EDITOR_MIN_HEIGHT = 380`, `SC_EDITOR_CHROME_W = 48`, `SC_EDITOR_CHROME_H = 136`.
-- **Public Functions**:
-  - `sc_normalize_rect(x1, y1, x2, y2, max_w, max_h)` -> `ScRect`: Orders inverted drag coordinates, clamps to `[0, max_w] × [0, max_h]` when `max_w/max_h > 0`, rounds via `llround`, and clamps `width <= max_w - x` / `height <= max_h - y` so independent half-pixel rounding never overflows `GdkPixbuf` bounds.
-  - `sc_scale_rect_to_pixbuf(logical_rect, logical_w, logical_h, pixbuf_w, pixbuf_h)` -> `ScRect`: Maps logical overlay/widget rectangles into physical HiDPI `GdkPixbuf` pixel coordinates (expanding outward via `floor`/`ceil` and clamping to `[0, pixbuf_w] × [0, pixbuf_h]`).
-  - `sc_polygon_bbox`, `sc_point_in_polygon`, `sc_compute_arrow_wings`, `sc_fit_ruler_to_canvas`, `sc_point_inside_ruler`, `sc_snap_point_to_ruler`, `sc_distance_to_segment`, `sc_hit_test_annotation`, `sc_compute_window_size`, `sc_snip_mode_to_string`, `sc_snip_mode_from_string`.
-
-#### 5.1.3 `native/include/display_detect.h` & `native/src/display_detect.c`
-- **Role**: Zero-GTK OS session detector, environment bootstrapper, `GdkDisplay` reconciler, shared Wayland capture planner, JSON telemetry formatter, and Freedesktop path normalizer.
-- **Public Functions**:
-  - `sc_detect_display_session_custom` & `sc_detect_display_session`: 7-tier Wayland/X11/Headless cascade (`xsel` is intentionally excluded from PNG clipboard claims on X11, reporting `"GtkClipboard + xclip"` or `"GtkClipboard (X11)"`).
-  - `sc_desktop_is_wlroots(desktop_environment)`: Case-insensitive match for `sway`, `hyprland`, `river`, and `wayfire`.
-  - `sc_wayland_capture_plan(desktop_environment, has_bin_fn, user_data, out_steps, max_steps)`: Produces the exact ordered `ScWaylandCaptureStep` sequence (`wlroots+grim` -> `grim` first; `dbus-daemon`/`gdbus` present -> `XDG Portal -> grim -> spectacle -> gnome-screenshot -> GDK root`; without dbus -> CLI tools before portal/GDK root) shared 1:1 between `capture_driver` telemetry and `capture_backend.c`.
-  - `sc_bootstrap_display_env`, `sc_reconcile_with_gdk_backend_name`, `sc_format_display_session_json` (escapes `\"`, `\\`, and `< 0x20` bytes as `\u00XX`), `sc_normalize_launcher_path`, `sc_has_binary_in_path`.
-
-#### 5.1.4 `native/include/capture_backend.h` & `native/src/capture_backend.c`
-- **Role**: OS pixel capture, X11 window stacking enumeration, and clipboard persistence.
-- **Public & Internal Behavior**:
-  - `sc_capture_desktop_pixbuf(session, interactive_window, out_origin_x, out_origin_y)`: On Wayland, tries interactive portal when `interactive_window == true`, then iterates `sc_wayland_capture_plan()` step-by-step (unlinking temporary portal/CLI files immediately after loading into RAM); on X11, captures the full multi-monitor union of `gdk_get_default_root_window()`.
-  - `sc_capture_wayland_window_interactive(void)`: Invokes `capture_via_xdg_portal_gdbus(true)` without silently falling back to a full-desktop screenshot if cancelled or unavailable.
-  - `sc_enumerate_x11_windows(out_windows, max_windows)`: Queries `_NET_CLIENT_LIST_STACKING` (fallback `_NET_CLIENT_LIST`) in reverse stacking order up to `SC_MAX_WINDOWS` (`128`) behind a scoped `ignore_x11_errors` handler.
-  - `sc_copy_pixbuf_to_clipboard(pixbuf, session)`: Stores image in `GtkClipboard` and pipes PNG bytes asynchronously (`g_spawn_async_with_pipes`, ignoring `SIGPIPE`) to `wl-copy --type image/png` or `xclip -selection clipboard -t image/png -i`.
-
-#### 5.1.5 `native/include/overlay.h` & `native/src/overlay.c`
-- **Role**: Interactive HiDPI-aware, multi-monitor fullscreen capture overlay (`ScOverlayCtx`).
-- **Behavior**:
-  - Configures `gdk_window_set_fullscreen_mode(..., GDK_FULLSCREEN_ON_ALL_MONITORS)` on realization so multi-head X11 setups span all connected monitors.
-  - Renders physical-pixel `desktop_pixbuf` scaled cleanly into logical `GtkDrawingArea` coordinates during `on_overlay_draw`, and maps logical pointer selections (`Rectangle`, `Window`, `Freeform`) back to physical pixbuf pixels via `sc_scale_rect_to_pixbuf` on release.
-  - When `window_count == 0` (Wayland), clicking `"Window"` on the floating mode switcher bar closes the overlay and invokes `on_window_recapture` (triggering `sc_capture_wayland_window_interactive()`) rather than capturing the full desktop.
-
-#### 5.1.6 `native/include/editor_canvas.h` & `native/src/editor_canvas.c`
-- **Role**: Opaque custom `GtkDrawingArea` annotation, ruler, zoom (`0.25..4.0`), `SC_MAX_HISTORY=40` undo/redo, crop, and export widget (`ScEditorCanvas`).
-- **Highlights**: `draw_pixelate_mosaic` preserves per-pixel alpha on `CAIRO_FORMAT_ARGB32` / 4-channel `GdkPixbuf` buffers so transparent areas outside a `Freeform` lasso snip never turn opaque black when pixelated; `sc_editor_apply_crop` flattens current strokes, guards `gdk_pixbuf_new_subpixbuf` `NULL` returns, pushes an undo snapshot, and refits the ruler.
-
-#### 5.1.7 `native/include/config_store.h` & `native/src/config_store.c`
-- **Role**: Pure-C11 / POSIX user preference store (`ScConfig`: `snip_mode`, `delay_seconds`, `custom_shortcut`), kept deliberately GTK/GLib-free so `test_snipclip_native` links with `-lm` only.
-- **Behavior**: Resolves `$XDG_CONFIG_HOME/snipclip/config.ini` (ignoring empty/relative `XDG_CONFIG_HOME` per XDG spec, falling back to `$HOME/.config/snipclip/config.ini`), tolerates malformed/over-long lines on load without touching `stdout`/`stderr`, and writes atomically (`0700` parent directories -> `0600` `<path>.tmp.<pid>` -> `fflush` -> `fsync` -> `rename`).
-
-#### 5.1.8 `native/include/global_hotkey.h` & `native/src/global_hotkey.c`
-- **Role**: Non-blocking system-wide `PrintScreen` + custom capture shortcut listener (`ScGlobalHotkey`).
-- **Behavior**:
-  - **X11**: Installs `XGrabKey` on `DefaultRootWindow` across all 4 `NumLock`/`CapsLock` mask combinations (`0`, `Mod2Mask`, `LockMask`, `Mod2Mask | LockMask`) behind a scoped X11 error handler so `BadAccess` collisions with existing WM/daemon grabs are counted (`sc_global_hotkey_x11_conflicts`) and never crash GTK; routes `KeyPress` events via `gdk_window_add_filter` into `g_idle_add`.
-  - **Wayland**: Opens an asynchronous GDBus session against `org.freedesktop.portal.GlobalShortcuts` (`CreateSession` -> `BindShortcuts` -> `Activated` signal) guarded by an atomic ref-counted `HkBox` weak pointer so callbacks arriving after `sc_global_hotkey_free()` never touch freed memory.
-
-#### 5.1.9 `native/src/main.c`
-- **Role**: Application shell (`ScApp`), GTK CSS styling, top/annotation/crop/status bars, `config.ini` wiring, global hotkey rebinding, `--background` resident mode, `Escape` countdown/crop cancellation, modal `GtkMessageDialog` error reporting (`app_show_message_dialog` using `"%s"` format guards), `.png` extension auto-append on extensionless saves, and CLI modes.
-
----
-
-### 5.2 Build, Packaging & Test Modules (`scripts/`, `packaging/`, `native/tests/`, `linux/tests/`, `tests/`)
-
-| File | Primary Symbols / Commands | Inputs | Outputs & Side Effects | Error Handling |
-| :--- | :--- | :--- | :--- | :--- |
-| `scripts/build-deb.sh` (`100755`) | Bash pipeline (`set -euo pipefail`) | Optional `$1` version, or `GITHUB_REF_NAME`, or `VERSION`; optional `DEB_ARCH` | Rewrites `VERSION`, `native/include/snipclip_version.h`, builds `native/build/*`, runs `make -C native test`, stages `.deb`, writes `public/releases/snipclip_<ver>_<arch>.deb`, `SHA256SUMS`, and `src/data/releaseInfo.json` | Exits `1` on invalid semver regex; `trap 'rm -rf "${STAGE_DIR}"' EXIT` cleans temp dir |
-| `scripts/generate_icons.py` (`100755`) | `_rounded_rect_sdf()`, `_sample_icon_128()`, `render_png_bytes(size)` | `<stage_dir>` CLI arg | Writes 8-bit RGBA PNGs (zlib level 9, 2×2 supersampled) at `16,24,32,48,64,128,256` into `hicolor`, `64px` to `pixmaps`, `128px` to `usr/share/snipclip` | Exits `1` if `len(sys.argv) != 2` |
-| `scripts/run-tests.sh` (`100755`) | 6-stage Bash test runner (`set -euo pipefail`) | None | Runs `make -C native test` -> `xvfb-run ... make -C native test-gtk` -> Python `unittest` -> `tsx --test` -> `npm run test:ui` -> `npm run lint` | Aborts immediately on first non-zero stage exit |
-| `packaging/snipclip.desktop` | `[Desktop Entry]` + 3 `[Desktop Action ...]` blocks | Installed to `/usr/share/applications/snipclip.desktop` | Registers `SnipClip` in Freedesktop menus, MIME types (`png,jpeg,webp,bmp`), and quick actions (`RectSnip`, `WindowSnip`, `FullSnip`) | `TryExec=/usr/bin/snipclip` |
-| `packaging/snipclip.menu` & `snipclip.svg` | Debian menu entry + scalable SVG icon | Installed to `/usr/share/menu/snipclip` & `hicolor/scalable/apps/snipclip.svg` | Legacy Debian Menu entry + crisp scalable vector icon | Refreshed conditionally by `postinst`/`postrm` |
-| `native/tests/test_native.c` | `7` pure-C11 test functions | Mocked `MockEnv` structs, HiDPI rects, temp INI dirs | Compiles to `native/build/test_snipclip_native` (`-lm` only); executes **`139` `assert()` statements** | Aborts with `SIGABRT` and `file:line` diagnostic on failure |
-| `native/tests/test_editor_gtk.c` | `7` GTK 3 / Cairo test functions | Offscreen `200×150` RGB & ARGB `GdkPixbuf` canvases | Compiles to `native/build/test_editor_gtk`; executes **`309` `CHECK()` verifications** under `xvfb-run` | Prints failed check line to `stderr` and exits `1` |
-| `linux/tests/test_native_elf_and_deb.py` | `NativeElfAndDebPackageTests` (`10` test methods) | `VERSION`, `native/build/snipclip`, `public/releases/*.deb`, `src/data/releaseInfo.json` | Verifies ELF64, `ldd`/`GLIBC`, CLI JSON, `Xvfb` `460×200` UI, `xz` `.deb`, `t64` deps, MD5/SHA-256, canonical `ddastoor/SnipClip` metadata, and X11 `XGrabKey` collision safety | Auto-runs `bash scripts/build-deb.sh` if artifacts missing |
-| `tests/setup.ts` & `tests/web-workbench.test.tsx` | `18` Vitest + Testing Library UI tests | `<App />`, `<DebReleaseSection />`, `releaseInfo.json` | Exercises all `data-testid` hooks, `400%` zoom, `Ctrl+Wheel`, ruler wheel, PNG/JPEG export, clipboard fallbacks, `?raw` workflow YAML, and 16-file tree | Fails any test immediately if `console.error` is called |
-
----
-
-### 5.3 Web Workbench Modules (`src/`)
-
-#### 5.3.1 `src/utils/snipEngine.ts` (Pure Domain Engine — All 17 Exported Functions)
-1. `computeSnipWindowDimensions(imageWidth, imageHeight, workareaWidth = 1920, workareaHeight = 1080)` -> `SnipWindowDimensions`: Mirrors C `sc_compute_window_size`; returns `{ width, height, isLauncher }`.
-2. `detectLinuxDisplaySession(env: LinuxEnvInput, bins: LinuxBinarySet)` -> `DetectedSessionResult`: Mirrors C environment variable cascade and 1:1 Wayland capture priority (`wlroots+grim -> portal -> grim -> spectacle -> gnome-screenshot -> XWayland`) and clipboard drivers (`wl-copy` on Wayland, `xclip` on X11, `xsel` ignored).
-3. `normalizeRect(start, end, maxWidth, maxHeight)` -> `RectBounds`: Clamps and rounds drag points to `[0, maxWidth] × [0, maxHeight]`, clamping `width <= maxWidth - x` and `height <= maxHeight - y` identically to C `sc_normalize_rect`.
-4. `computePolygonBounds(points, maxWidth, maxHeight)` -> `RectBounds | null`: Clamped integer bounding box for `>= 3` lasso points, or `null` if `< 8×8 px`.
-5. `fitRulerToCanvas(canvasWidth, canvasHeight, prev?)` -> `RulerState`: Centered, proportioned ruler preserving `visible` and `angleDeg`.
-6. `snapPointToRuler(point, ruler, snapThreshold = 18)` -> `Point2D`: Orthogonal straight-edge snapping along rotated ruler edges.
-7. `hitTestAnnotation(point, op, threshold = 14)` -> `boolean`: Segment/bbox hit-testing for stroke eraser.
-8. `resolveVersionReleaseMetadata(rawTagOrVersion)` -> `ReleaseVersionSync`: Validates Debian semver, strips optional `v`, and formats `version`, `releaseTag`, `debFilename`, and `cliBanner`.
-9. `isModifierOnlyKey(key)` -> `boolean`
-10. `isPrintScreenKey(key, code?)` -> `boolean`
-11. `normalizeShortcutKey(key, code?)` -> `string`
-12. `formatShortcutBinding(binding)` -> `string`
-13. `parseShortcutString(formatted)` -> `ShortcutBinding | null`
-14. `isEditableElement(target)` -> `boolean`
-15. `validateRecordedShortcut(event)` -> `ShortcutValidationResult`
-16. `matchesShortcutBinding(event, binding)` -> `boolean`
-17. `evaluateCaptureShortcut(event, options)` -> `CaptureShortcutCheckResult`
-
-#### 5.3.2 `src/utils/desktopScene.ts` & `src/utils/debDownload.ts`
-- `desktopScene.ts`: Exports `DESKTOP_WIDTH = 1120`, `DESKTOP_HEIGHT = 620`, `SIMULATED_WINDOWS` (`3` windows), `renderSimulatedDebianDesktop(...)`, and `extractSubCanvas(...)`.
-- `debDownload.ts`: Exports `decodeBase64ToBytes`, `isValidDebianArchiveBytes` (verifies `>= 72` bytes, `!<arch>\n` magic, and `"debian-binary"` member header), `downloadVerifiedDebPackage`, and `downloadVerifiedSha256Sums`.
-
-#### 5.3.3 React UI Components (`src/App.tsx`, `src/components/*.tsx`)
-- **`Header.tsx`**: Renders sticky navigation bar (`#studio`, `#display-detection`, `#debian-package`, `#github-release`), external `SnipClip GitHub releases` button (`https://github.com/ddastoor/SnipClip/releases`), and `Download v{version} .deb` CTA.
-- **`SnipStudio.tsx`**: Exports `MIN_EDITOR_ZOOM = 0.25`, `MAX_EDITOR_ZOOM = 4` (`400%`), `ExportFormat = 'png' | 'jpeg'`, and `SnipStudio`. Supports `460×200` launcher mode, `1120×620` capture overlay, dynamic editor window with 10 tools (sampling `Pixelate` from pristine `baseCanvas` and resetting `Crop` tool on new snips), ruler toggle + angle slider + wheel-over-ruler `±5°` rotation, `25%–400%` zoom buttons + `Ctrl+Wheel` zoom, 30-step Undo/Redo, honest `Copy` state (`navigator.clipboard.write` verification), and `PNG` / `JPEG` export toggle (`Save PNG` / `Save JPEG`).
-- **`DisplayDetectionPanel.tsx`**: Exports `SESSION_PRESETS` (`5` presets) and renders controlled inputs for `LinuxEnvInput` + 6 helper checkboxes alongside a 7-row `<dl>` displaying resolved startup telemetry.
-- **`DebReleaseSection.tsx`**: Exports `GITHUB_REPO_URL`, `GITHUB_RELEASES_URL`, and `DebReleaseSection`. Renders 4 package metric cards, outbound `GitHub Releases` link, graphical + `apt` copyable commands (with honest `copy-fallback-status` notice when clipboard access is blocked), interactive `GitHub Tag -> Version Sync Preview`, and 3 code tabs (`DEBIAN/control` with canonical `ddastoor/SnipClip` metadata, `release-deb.yml` imported verbatim via `?raw`, and `.deb File Tree` listing all 16 packaged files).
-
----
-
-## 6. Data Models, Schemas & Persistence
-
-### 6.1 Database Status
-**Zero SQL or NoSQL Database**: SnipClip uses **no database**, ORM, migration framework, or remote state store in either the native Linux binary or the Web Workbench.
-
-### 6.2 Core Native C Data Structures & Enums
+### 5.2 Core Native C Data Structures & Enums
 
 | Header / Source File | Type Name | Kind | Fields / Enumerators |
 | :--- | :--- | :--- | :--- |
-| `geometry.h` | `ScSnipMode` | `enum` | `SC_MODE_RECTANGLE = 0`, `SC_MODE_WINDOW = 1`, `SC_MODE_FULLSCREEN = 2`, `SC_MODE_FREEFORM = 3` |
-| `geometry.h` | `ScToolKind` | `enum` | `SC_TOOL_PEN = 0`, `SC_TOOL_HIGHLIGHTER = 1`, `SC_TOOL_ERASER = 2`, `SC_TOOL_RECT = 3`, `SC_TOOL_ELLIPSE = 4`, `SC_TOOL_LINE = 5`, `SC_TOOL_ARROW = 6`, `SC_TOOL_REDACT = 7`, `SC_TOOL_PIXELATE = 8`, `SC_TOOL_CROP = 9` |
-| `geometry.h` | `ScPoint`, `ScRect`, `ScRuler` | `struct` | `ScPoint { double x, y; }`, `ScRect { int x, y, width, height; }`, `ScRuler { bool visible; double cx, cy, angle_deg, length, half_thickness; }` |
-| `display_detect.h` | `ScDisplayProtocol` | `enum` | `SC_PROTO_HEADLESS = 0`, `SC_PROTO_WAYLAND = 1`, `SC_PROTO_X11 = 2` |
-| `display_detect.h` | `ScWaylandCaptureStep` | `enum` | `SC_WL_CAPTURE_GRIM = 0`, `SC_WL_CAPTURE_PORTAL = 1`, `SC_WL_CAPTURE_SPECTACLE = 2`, `SC_WL_CAPTURE_GNOME_SCREENSHOT = 3`, `SC_WL_CAPTURE_GDK_ROOT = 4` |
-| `display_detect.h` | `ScDisplaySession` | `struct` | `protocol`, `protocol_name[16]`, `detection_source[128]`, `gdk_backend[32]`, `desktop_environment[64]`, `wayland_display[64]`, `x11_display[64]`, `capture_driver[96]`, `clipboard_driver[64]`, `supports_window_enumeration` |
-| `config_store.h` | `ScConfig` | `struct` | `ScSnipMode snip_mode; int delay_seconds; char custom_shortcut[64];` |
-| `global_hotkey.h` | `ScGlobalHotkey` | `struct` (opaque) | X11 `ScX11Grab[2]` (`4` lock-mask variants each) + root filter, Wayland async GDBus `GlobalShortcuts` session + atomic `HkBox` weak ref |
-| `capture_backend.h` | `ScWindowInfo` | `struct` | `unsigned long window_id; char title[128]; ScRect bounds;` |
-| `editor_canvas.c` | `ScStrokeItem` & `ScSnapshot` | `struct` (private) | Vector stroke array + 40-slot (`SC_MAX_HISTORY`) deep-copied pixbuf/stroke undo & redo stacks |
-| `main.c` | `ScApp` | `struct` (private) | GTK widget pointers, `ScEditorCanvas *editor`, `ScDisplaySession session`, `snip_mode`, `delay_seconds`, `countdown_timer_id`, `grab_timer_id`, `window_was_visible`, `background_mode`, `custom_keyval`, `custom_mods`, `ScConfig config`, `config_path[4096]`, `ScGlobalHotkey *hotkey` |
+| `native/include/geometry.h` | `ScSnipMode` | `enum` | `SC_MODE_RECTANGLE = 0`, `SC_MODE_WINDOW = 1`, `SC_MODE_FULLSCREEN = 2`, `SC_MODE_FREEFORM = 3` |
+| `native/include/geometry.h` | `ScToolKind` | `enum` | `SC_TOOL_PEN = 0`, `SC_TOOL_HIGHLIGHTER = 1`, `SC_TOOL_ERASER = 2`, `SC_TOOL_RECT = 3`, `SC_TOOL_ELLIPSE = 4`, `SC_TOOL_LINE = 5`, `SC_TOOL_ARROW = 6`, `SC_TOOL_REDACT = 7`, `SC_TOOL_PIXELATE = 8`, `SC_TOOL_CROP = 9` |
+| `native/include/geometry.h` | `ScPoint`, `ScRect`, `ScRuler` | `struct` | `ScPoint { double x, y; }`; `ScRect { int x, y, width, height; }`; `ScRuler { bool visible; double cx, cy, angle_deg, length, half_thickness; }` |
+| `native/include/display_detect.h` | `ScDisplayProtocol` | `enum` | `SC_PROTO_HEADLESS = 0`, `SC_PROTO_WAYLAND = 1`, `SC_PROTO_X11 = 2` |
+| `native/include/display_detect.h` | `ScWaylandCaptureStep` | `enum` | `SC_WL_CAPTURE_GRIM = 0`, `SC_WL_CAPTURE_PORTAL = 1`, `SC_WL_CAPTURE_SPECTACLE = 2`, `SC_WL_CAPTURE_GNOME_SCREENSHOT = 3`, `SC_WL_CAPTURE_GDK_ROOT = 4` |
+| `native/include/display_detect.h` | `ScDisplaySession` | `struct` | `protocol`, `protocol_name[16]`, `detection_source[128]`, `gdk_backend[32]`, `desktop_environment[64]`, `wayland_display[64]`, `x11_display[64]`, `capture_driver[96]`, `clipboard_driver[64]`, `supports_window_enumeration` |
+| `native/include/config_store.h` | `ScConfig` | `struct` | `ScSnipMode snip_mode; int delay_seconds; char custom_shortcut[SC_CONFIG_SHORTCUT_MAX];` (`SC_CONFIG_SHORTCUT_MAX = 64`) |
+| `native/include/global_hotkey.h` / `global_hotkey.c` | `ScGlobalHotkey` & `HkBox` | `struct` (opaque) | `session`, `on_activated`, `user_data`, `is_x11`, `custom_keyval`, `custom_mods`, X11 `ScX11Grab grabs[2]` (`4` lock-mask variants each) + `x11_conflicts` + `filter_installed`, Wayland `bus`, `cancellable`, `session_handle`, `custom_trigger[64]`, `request_sub_id`, `activated_sub_id`, `HkBox { volatile gint refs; ScGlobalHotkey *hk; }` |
+| `native/include/capture_backend.h` | `ScWindowInfo` | `struct` | `unsigned long window_id; char title[128]; ScRect bounds;` |
+| `native/src/overlay.c` | `ScOverlayCtx` | `struct` (private) | `window`, `area`, `desktop_pixbuf`, `origin_x`, `origin_y`, `mode`, `windows[SC_MAX_WINDOWS]`, `window_count`, `hovered_window_idx`, `dragging`, `start_x`, `start_y`, `curr_x`, `curr_y`, `lasso_pts`, `lasso_count`, `lasso_cap`, `btn_rect`, `btn_win`, `btn_full`, `btn_free`, `on_completed`, `on_cancelled`, `on_window_recapture`, `user_data` |
+| `native/src/editor_canvas.c` | `ScStrokeItem`, `ScSnapshot`, `ScEditorCanvas` | `struct` (private) | `ScStrokeItem` (`kind`, `color`, `width`, `pts`, `count`, `cap`); `ScSnapshot` (`pixbuf`, `strokes`, `stroke_count`); `ScEditorCanvas` (`area`, `base_pixbuf`, `strokes`, `undo_stack[40]`, `redo_stack[40]`, `tool`, `color`, `stroke_width`, `zoom`, `ruler`, `crop_active`, `crop_rect`, drag state, `on_state_changed`) |
+| `native/src/main.c` | `ScApp` | `struct` (private) | `window`, `main_box`, `cmd_bar`, `new_btn`, `mode_combo`, `delay_combo`, `open_btn`, `menu_btn`, `menu_popover`, `shortcut_btn`, `clear_snip_btn`, `editor_actions_box`, `undo_btn`, `redo_btn`, `copy_btn`, `save_btn`, `annot_scroll`, `annot_bar`, `tool_btns[10]`, `ruler_btn`, `color_btn`, `width_scale`, `clear_ink_btn`, `crop_banner`, `status_bar`, `session_lbl`, `status_lbl`, `dim_lbl`, `zoom_lbl`, `editor`, `session`, `snip_mode`, `delay_seconds`, `countdown_remaining`, `countdown_timer_id`, `grab_timer_id`, `capture_in_progress`, `window_was_visible`, `background_mode`, `syncing_ui`, `custom_keyval`, `custom_mods`, `custom_shortcut_label[64]`, `config`, `config_path[4096]`, `have_config_path`, `hotkey` |
 
-### 6.3 Core TypeScript Enums & Interfaces (`src/utils/*.ts`)
+### 5.3 Core TypeScript Enums, Interfaces & State Types (`src/`)
 
-- **Enums (`snipEngine.ts`)**: `SnipMode`, `AnnotationTool`, `DisplayProtocol`.
-- **Interfaces (`snipEngine.ts`)**: `Point2D`, `RectBounds`, `RulerState`, `AnnotationOperation`, `LinuxEnvInput`, `LinuxBinarySet` (`7` boolean flags: `gdbus`, `grim`, `gnomeScreenshot`, `spectacle`, `wlCopy`, `xclip`, `xsel`), `DetectedSessionResult`, `ReleaseVersionSync`, `SnipWindowDimensions`, `ShortcutBinding`, `KeyboardEventLike`, `ShortcutValidationResult`, `CaptureShortcutCheckOptions`, `CaptureShortcutCheckResult`.
-- **Additional Types**: `SimulatedWindow` (`desktopScene.ts`), `DebReleasePayload` (`debDownload.ts`), `SessionPreset` (`DisplayDetectionPanel.tsx`), `EditorSnapshot` & `ExportFormat` (`SnipStudio.tsx`).
+- **Exported Enums (`src/utils/snipEngine.ts`)**: `SnipMode` (`Rectangle`, `Window`, `Fullscreen`, `Freeform`), `AnnotationTool` (`Pen`, `Highlighter`, `Eraser`, `Rect`, `Ellipse`, `Line`, `Arrow`, `Redact`, `Pixelate`, `Crop`), `DisplayProtocol` (`Wayland`, `X11`, `Headless`).
+- **Exported Interfaces (`src/utils/snipEngine.ts`)**: `Point2D`, `RectBounds`, `RulerState`, `AnnotationOperation`, `LinuxEnvInput`, `LinuxBinarySet` (`7` booleans: `gdbus`, `grim`, `gnomeScreenshot`, `spectacle`, `wlCopy`, `xclip`, `xsel`), `DetectedSessionResult`, `ReleaseVersionSync`, `SnipWindowDimensions`, `ShortcutBinding`, `KeyboardEventLike`, `ShortcutValidationResult`, `CaptureShortcutCheckOptions`, `CaptureShortcutCheckResult`.
+- **Additional Exported & Internal Types (`src/`)**: `SimulatedWindow` (exported, `desktopScene.ts`), `DebReleasePayload` (exported, `debDownload.ts`), `SessionPreset` (exported, `DisplayDetectionPanel.tsx`), `ExportFormat` (`'png' | 'jpeg'`, exported, `SnipStudio.tsx`), plus internal types `EditorSnapshot` (`SnipStudio.tsx:71`), `CodeTab` (`'control' | 'workflow' | 'files'`, `DebReleaseSection.tsx:18`), and prop interfaces `HeaderProps`, `SnipStudioProps`, `DisplayDetectionPanelProps`, `DebReleaseSectionProps`.
 
-### 6.4 `src/data/releaseInfo.json` 14-Key Schema
+### 5.4 `src/data/releaseInfo.json` 14-Key Schema
 
 Generated automatically by `scripts/build-deb.sh` (lines 263–280) and verified by `linux/tests/test_native_elf_and_deb.py` and `src/utils/snipEngine.test.ts`:
 
@@ -532,17 +465,17 @@ Generated automatically by `scripts/build-deb.sh` (lines 263–280) and verified
 | `recommends` | `string` | `"xdg-desktop-portal, xdg-desktop-portal-gtk \| xdg-desktop-portal-kde \| xdg-desktop-portal-gnome, wl-clipboard, xclip, grim, desktop-file-utils, shared-mime-info"` |
 | `debBase64` | `string` | Single-line RFC 4648 base64 string (`79,992` chars) decoding to exact `59,992`-byte `snipclip_2.1.0_amd64.deb` |
 
-### 6.5 Persistence & Filesystem Storage Conventions
+### 5.5 Persistence, Temporary Files & Packaged `.deb` Layout
 
 1. **Native User Preferences (`$XDG_CONFIG_HOME/snipclip/config.ini`)**:
    - Default path: `~/.config/snipclip/config.ini` when `XDG_CONFIG_HOME` is unset or relative (`native/src/config_store.c`).
-   - Format: INI `[snipclip]` section storing `snip_mode`, `delay_seconds`, and `custom_shortcut`. Parent directories are created with mode `0700` and updates are committed atomically (`0600` temp file + `fsync` + `rename`).
+   - Format: INI `[snipclip]` section storing `snip_mode` (`rectangle|window|fullscreen|freeform`), `delay_seconds` (`0|3|5|10`), and `custom_shortcut` (printable ASCII `0x20..0x7e`, `< 64` bytes). Parent directories are created with mode `0700` and updates are committed atomically (`0600` `<path>.tmp.<pid>` + `fflush` + `fsync` + `rename`).
 2. **Browser `localStorage` (`src/components/SnipStudio.tsx`)**:
-   - `snipclip.printScreenEnabled`: `"true"` or `"false"` (defaults to `true`).
-   - `snipclip.customShortcut`: Formatted shortcut string such as `"Ctrl+Shift+S"` (defaults to `DEFAULT_CUSTOM_SHORTCUT`).
+   - `snipclip.printScreenEnabled` (`SnipStudio.tsx:279, 469`): `"true"` or `"false"` (defaults to `true`).
+   - `snipclip.customShortcut` (`SnipStudio.tsx:286, 477`): Formatted shortcut string such as `"Ctrl+Shift+S"` (defaults to `DEFAULT_CUSTOM_SHORTCUT`). Both read/write operations are guarded in `try/catch`.
 3. **Temporary & Export Files (`native/src/capture_backend.c`, `native/src/main.c`)**:
-   - Portal and Wayland CLI screenshots (`/tmp/snipclip_XXXXXX.png` or portal `file://` URI) are unlinked (`g_unlink`) immediately after loading into `GdkPixbuf`.
-   - Default save path: `~/Pictures/SnipClip-Capture.png` (automatically appends `.png` if user enters an extensionless filename).
+   - Portal (`file://<local-path>`) and Wayland CLI screenshots (`g_file_open_tmp("snipclip_XXXXXX.png", &tmp_path, NULL)` respecting `TMPDIR`, defaulting to `/tmp`) are unlinked (`g_unlink`) immediately after loading into `GdkPixbuf`.
+   - Save dialog defaults to `g_get_user_special_dir(G_USER_DIRECTORY_PICTURES)` (XDG `user-dirs.dirs` `XDG_PICTURES_DIR`, omitted if `NULL`) and filename `SnipClip-Capture.png`, automatically appending `.png` if an extensionless filename is entered (confirming overwrite via `GTK_MESSAGE_QUESTION` if the resulting `.png` path already exists).
 4. **Packaged `.deb` Archive Layout (`snipclip_2.1.0_amd64.deb`, `59,992` B)**:
    - `ar` archive (`!<arch>\n`) containing `debian-binary` (`2.0`), `control.tar.xz` (`control`, `md5sums` with 16 entries, `postinst` `0755`, `postrm` `0755`), and `data.tar.xz` containing **16 regular files**:
      - `/usr/bin/snipclip` (`0755`, **`129,240` bytes** stripped ELF64)
@@ -558,12 +491,25 @@ Generated automatically by `scripts/build-deb.sh` (lines 263–280) and verified
 
 ---
 
-## 7. API Surface, CLI Commands & Event Contracts
+## 6. Interfaces, APIs, Routes, CLI & UI Surface
 
-### 7.1 Network / HTTP API Surface
-**Zero Backend API**: There are **no** Express/Fastify/Flask servers, REST routes, GraphQL schemas, gRPC services, or WebSocket endpoints. Vite serves static SPA assets and static files under `public/` (`/releases/snipclip_2.1.0_amd64.deb`, `/releases/SHA256SUMS`).
+### 6.1 Network / HTTP API & GDBus IPC Surface
 
-### 7.2 Native `/usr/bin/snipclip` CLI Reference
+- **HTTP / REST / GraphQL / WebSocket Servers**: **Not Applicable** — zero backend HTTP/RPC servers exist; Vite serves static SPA assets and static files under `public/` (`/releases/snipclip_2.1.0_amd64.deb`, `/releases/SHA256SUMS`).
+- **GDBus XDG Desktop Portal Client Contracts (`capture_backend.c` & `global_hotkey.c`)**:
+  - **Session Bus**: `G_BUS_TYPE_SESSION`, destination `"org.freedesktop.portal.Desktop"`, object path `"/org/freedesktop/portal/desktop"`.
+  - **Screenshot Portal (`capture_backend.c:23–201`)**:
+    - Pre-subscribes `org.freedesktop.portal.Request` signal `"Response"` `(ua{sv})` on predicted path `"/org/freedesktop/portal/desktop/request/<sender_sanitized>/snipclip_<pid>_<seq>"` with `G_DBUS_SIGNAL_FLAGS_NO_MATCH_RULE`.
+    - Calls `"org.freedesktop.portal.Screenshot"` method `"Screenshot"` with signature `(sa{sv})` (`parent_window = ""`, `opts = {"handle_token": s, "interactive": b, "modal": b}`), reply type `(o)`, timeout **`5000` ms**. If the returned request object path differs from `expected_path`, subscribes an additional listener on `returned_path`.
+    - Runs a nested `GMainLoop` bounded by `g_timeout_add(interactive ? 30000 : 8000, on_portal_timeout, &state)` (**`30,000` ms** interactive, **`8,000` ms** non-interactive). On `resp == 0`, reads `"uri"` (`&s`), loads file via `gdk_pixbuf_new_from_file`, and unlinks immediately.
+  - **GlobalShortcuts Portal (`global_hotkey.c:206–539, 580–607`)**:
+    - Connects asynchronously (`g_bus_get` with `GCancellable` and atomic `HkBox`).
+    - Calls `"org.freedesktop.portal.GlobalShortcuts"` method `"CreateSession"` `(a{sv}) -> (o)` (`G_DBUS_CALL_FLAGS_NO_AUTO_START`, timeout `-1`) with `"handle_token"` and `"session_handle_token"`; awaits `Request::Response` `(ua{sv})` with `G_DBUS_SIGNAL_FLAGS_NONE` and extracts `"session_handle"` (accepting `s` or `o`).
+    - Subscribes to `"org.freedesktop.portal.GlobalShortcuts"` signal `"Activated"` `(osta{sv})` on `"/org/freedesktop/portal/desktop"`.
+    - Calls `"BindShortcuts"` `(oa(sa{sv})sa{sv}) -> (o)` (`G_DBUS_CALL_FLAGS_NO_AUTO_START`, timeout `-1`) binding `"snipclip-print"` (`"preferred_trigger": "Print"`) and, when non-empty and distinct from `"Print"`, `"snipclip-custom"` (`"preferred_trigger": "[CTRL+][ALT+][SHIFT+][LOGO+]<lower_keyval_name>"`).
+    - On teardown (`sc_global_hotkey_free`), calls `"org.freedesktop.portal.Session"` method `"Close"` on `session_handle` (`parameters = NULL`, `reply_type = NULL`, `G_DBUS_CALL_FLAGS_NONE`, timeout `-1`), cancels `GCancellable`, and flushes D-Bus.
+
+### 6.2 Native `/usr/bin/snipclip` CLI, Desktop Actions & Shell Scripts
 
 **Synopsis**: `snipclip [options] [image_file]`
 
@@ -572,19 +518,19 @@ Generated automatically by `scripts/build-deb.sh` (lines 263–280) and verified
 | `-h`, `--help` | None | Prints usage banner (including `--background` and `config.ini` note) to `stdout` and exits immediately. | `0` |
 | `-v`, `--version` | None | Prints `SnipClip 2.1.0 (snipclip_2.1.0_amd64.deb, release v2.1.0)\n` to `stdout` and exits immediately. | `0` |
 | `--detect-display` | None | Runs `sc_detect_display_session()` and prints 9-key escaped JSON telemetry to `stdout` without requiring an active GUI window. | `0` |
-| `--print-ui-metrics` | None | Initializes GTK, constructs hidden launcher window (without registering global hotkeys), measures launcher + `640×400` editor widths, prints 5-key JSON to `stdout`, and exits. | `0` (`1` if no display) |
-| `-m MODE`, `--mode MODE`, `--mode=MODE` | `rectangle`, `window`, `fullscreen`, `freeform` | Overrides `config.ini` `snip_mode` for this run without modifying `config.ini` on disk. | `0` (`1` if no display) |
-| `-d SEC`, `--delay SEC`, `--delay=SEC` | `0`, `3`, `5`, `10` | Overrides `config.ini` `delay_seconds` for this run without modifying `config.ini` on disk. | `0` (`1` if no display) |
+| `--print-ui-metrics` | None | Initializes GTK, constructs hidden launcher window (without registering global hotkeys), measures launcher + `640×400` editor widths, prints 5-key JSON to `stdout`, and exits. | `0` (`1` if `gtk_init_check` fails) |
+| `-m MODE`, `--mode MODE`, `--mode=MODE` | `rectangle`, `window`, `fullscreen`, `freeform` | Overrides `config.ini` `snip_mode` for this run without modifying `config.ini` on disk (invalid values silently ignored). | `0` (`1` if no display) |
+| `-d SEC`, `--delay SEC`, `--delay=SEC` | `0`, `3`, `5`, `10` | Overrides `config.ini` `delay_seconds` for this run without modifying `config.ini` on disk (invalid values silently ignored). | `0` (`1` if no display) |
 | `--capture-now` | None | Starts capture immediately upon GTK main loop idle (`g_idle_add`); hides initial launcher unless `delay > 0`. | `0` (`1` if no display) |
-| `--shortcut KEYS`, `--shortcut=KEYS` | Human (`Ctrl+Shift+S`, `Ctrl++`) or GTK (`<Control><Shift>s`) | Overrides `config.ini` capture shortcut for this run (reserved editor chords emit a warning and fall back to `Ctrl+Shift+S`). | `0` (`1` if no display) |
-| `--background` | None | Starts resident without presenting the launcher window; `PrintScreen` and custom global hotkeys trigger snips in the background. | `0` (`1` if no display) |
-| `[image_file]` | File path or `file://` URI | Normalizes path (ignoring `%f`/`%U`), loads image into editor (reporting errors to `stderr` if unreadable), and opens in dynamic editor mode. | `0` (`1` if no display) |
+| `--shortcut KEYS`, `--shortcut=KEYS` | Human (`Ctrl+Shift+S`, `Ctrl++`) or GTK (`<Control><Shift>s`) | Overrides `config.ini` capture shortcut for this run (reserved editor chords emit a warning on `stderr` and fall back to `Ctrl+Shift+S`). | `0` (`1` if no display) |
+| `--background` | None | Starts resident without presenting the launcher window; `PrintScreen` and custom global hotkeys trigger snips in the background; closing the window hides it. | `0` (`1` if no display) |
+| `[image_file]` | File path or `file://` URI | Normalizes first positional argument (ignoring `%f`/`%F`/`%u`/`%U`/`%i`/`%c`/`%k`), loads image into editor (warning to `stderr` if unreadable), and opens in dynamic editor mode. | `0` (`1` if no display) |
 
 **`--detect-display` JSON Output Schema**:
 ```json
 {
   "protocol": "wayland | x11 | headless",
-  "detection_source": "XDG_SESSION_TYPE=wayland | WAYLAND_DISPLAY=wayland-0 | DISPLAY=:0 | loginctl session Type=... | runtime socket ... | /tmp/.X11-unix socket (...) | GdkDisplay=... | no display environment variables or sockets found",
+  "detection_source": "XDG_SESSION_TYPE=wayland | WAYLAND_DISPLAY=wayland-0 | DISPLAY=:0 | loginctl session Type=<type> | runtime socket <socket> | /tmp/.X11-unix socket (<display>) | GdkDisplay=<type_name> | no display environment variables or sockets found",
   "gdk_backend": "wayland,x11 | x11 | broadway",
   "desktop_environment": "string (e.g., ubuntu:GNOME, KDE, XFCE, sway, Generic Linux Desktop)",
   "wayland_display": "string (e.g., wayland-0 or empty)",
@@ -601,183 +547,370 @@ Generated automatically by `scripts/build-deb.sh` (lines 263–280) and verified
 ```
 *(Exact `launcher_min_w` and `editor_min_w` vary slightly with installed system fonts, e.g. `288..382` and `462..556`, always satisfying `launcher_min_w <= 460` and `editor_min_w <= 560 <= 600`.)*
 
-### 7.3 Freedesktop `.desktop` Quick Actions (`packaging/snipclip.desktop`)
-- **Default Launch**: `Exec=snipclip %f` (`StartupWMClass=snipclip`, `MimeType=image/png;image/jpeg;image/webp;image/bmp;`)
-- **Action `RectSnip`** (*New Rectangular Snip*): `Exec=snipclip --mode rectangle --capture-now`
-- **Action `WindowSnip`** (*New Window Snip*): `Exec=snipclip --mode window --capture-now`
-- **Action `FullSnip`** (*New Fullscreen Snip*): `Exec=snipclip --mode fullscreen --capture-now`
+**Freedesktop `.desktop` Quick Actions (`packaging/snipclip.desktop`)**:
+- Default Launch: `Exec=snipclip %f` (`StartupWMClass=snipclip`, `MimeType=image/png;image/jpeg;image/webp;image/bmp;`, `Categories=Utility;Graphics;2DGraphics;RasterGraphics;GTK;`).
+- Action `RectSnip` (*New Rectangular Snip*): `Exec=snipclip --mode rectangle --capture-now`
+- Action `WindowSnip` (*New Window Snip*): `Exec=snipclip --mode window --capture-now`
+- Action `FullSnip` (*New Fullscreen Snip*): `Exec=snipclip --mode fullscreen --capture-now`
 
-### 7.4 `npm` & Shell Script Commands (`package.json`)
+**`package.json` & Standalone Shell/Python Script Interfaces**:
 
-| Command | Underlying Execution | Notes |
+| Command / Script | Positional Args / Flags | Environment / Inputs | Behavior, Outputs & Exit Codes |
+| :--- | :--- | :--- | :--- |
+| `npm run dev` | None | `DISABLE_HMR` | Runs `vite --port=3000 --host=0.0.0.0`. |
+| `npm run build` | None | None | Runs `vite build`, bundling SPA into `dist/` and copying `public/`. |
+| `npm run preview` | None | None | Runs `vite preview --port=3000 --host=0.0.0.0`. |
+| `npm run lint` | None | `tsconfig.json` (`"include": ["src"]`) | Runs `tsc --noEmit` across `src/` (including `src/utils/snipEngine.test.ts`; does **not** include `tests/`). |
+| `npm run test:ui` | None | `vite.config.ts` (`jsdom`) | Runs `vitest run` across `tests/**/*.test.{ts,tsx}` (`18` UI tests). |
+| `npm test` | None | `scripts/run-tests.sh` | Runs `bash ./scripts/run-tests.sh` (6-stage verification suite). |
+| `npm run build:deb` | None | `scripts/build-deb.sh` | Runs `bash ./scripts/build-deb.sh`. |
+| `./scripts/build-deb.sh [version]` | Optional `$1` semver | `GITHUB_REF_NAME` (semver fallback), `DEB_ARCH` (default `dpkg --print-architecture` / `amd64`), `VERSION` | Updates `VERSION` & `snipclip_version.h`, builds C & tests, builds `xz` `.deb`, writes `SHA256SUMS` & `releaseInfo.json`. Prints final summary to `stdout`; exits `1` on invalid semver or non-zero on step failure. |
+| `python3 ./scripts/generate_icons.py <stage_dir>` | Required `<stage_dir>` | None | Writes 9 RGBA PNGs (`7` hicolor sizes `16..256`, `64px` pixmap, `128px` app icon) with mode `0644`. Exits `0` on success, `1` if `len(sys.argv) != 2`. |
+| `./scripts/run-tests.sh` | None | `xvfb-run`, `package.json` | Executes Stages 1–6 sequentially (`SKIP` with exit `0` on Stage 2 if `xvfb-run` missing or `test-gtk:` absent, and on Stage 5 if `test:ui` absent); aborts immediately on first non-zero failure. |
+
+### 6.3 Frontend SPA & Native UI Surface, Shortcuts & `data-testid` Contracts
+
+- **Web Workbench Navigation (`Header.tsx`, `App.tsx`)**: Single-page layout with anchor sections `#studio`, `#display-detection`, `#debian-package`, `#github-release`, outbound GitHub Releases links (`https://github.com/ddastoor/SnipClip/releases`), and verified `.deb` / `SHA256SUMS` download buttons.
+- **`SnipStudio.tsx` Controls**:
+  - **Launcher (`snip-launcher-window`)**: `New` button, `#snip-mode-select`, `#snip-delay-select`, `Open Image` (`<input type="file" accept="image/*">`), `Capture shortcut settings` (`⋯`), `Load sample window snip`.
+  - **Shortcut Popover (`role="dialog"`)**: `Close shortcut settings`, `#printscreen-shortcut-toggle`, `#custom-shortcut-select` (`SHORTCUT_PRESETS` + `(Custom)`), `Record Shortcut` / `Press keys (Esc)` toggle, conditional `Reset default`.
+  - **Capture Overlay (`capture-overlay-canvas`)**: Mode switcher (`Rectangle`, `Window`, `Fullscreen`, `Freeform`, `Cancel (Esc)`) plus 3 `Capture Window` buttons in `Window` mode.
+  - **Editor (`snip-editor-window`, `snip-editor-canvas`)**: `Close snip`, `New`, mode/delay selectors, 10 tools (`Pen`, `Highlighter`, `Eraser`, `Rectangle`, `Ellipse`, `Line`, `Arrow`, `Redact`, `Pixelate`, `Crop`), `Toggle Ruler`, `Undo`, `Redo`, `Copy`, `Export as PNG` / `Export as JPEG`, `Save PNG`/`Save JPEG`, `Open Image`, `⋯` popover, 6 ink swatches (`#ef4444` Crimson, `#f59e0b` Amber, `#10b981` Emerald, `#2563eb` Royal Blue, `#7c3aed` Violet, `#0f172a` Slate Ink), `#stroke-width-range` (`1..14`, default `3`; Native GTK uses `1..16` default `3` with `1..32` API clamp), `#ruler-angle-range` (`0..179`, `0°` reset; Native C uses `0..180`), `Clear ({n})`, Zoom buttons (`Zoom out`, `editor-zoom-level`, `Zoom in`, `Reset zoom to 100%`), and Crop bar (`Apply Crop`, `Cancel Crop`).
+- **`DisplayDetectionPanel.tsx` Controls**: 5 `SESSION_PRESETS` (`debian-gnome-wayland`, `kde-wayland`, `sway-wlroots`, `xfce-x11`, `i3-x11`), 4 text inputs (`#env-xdg-session`, `#env-wayland-display`, `#env-x11-display`, `#env-desktop`), 6 binary checkboxes (`xdg-desktop-portal` -> `gdbus`, `grim`, `wl-copy` -> `wlCopy`, `xclip`, `spectacle`, `gnome-screenshot` -> `gnomeScreenshot`; `xsel` has no checkbox), and 7-row `<dl>` telemetry panel.
+- **`DebReleaseSection.tsx` Controls**: `Download {debFilename}`, `SHA256SUMS`, `GitHub Releases` link, `Copy apt install command`, `Copy verification command`, `#release-tag-input` simulator, and 3 `role="tab"` tabs (`DEBIAN/control` [`control`], `release-deb.yml` [`workflow`], `.deb File Tree` [`files`]).
+
+**Keyboard & Pointer Interaction Matrix (Native GTK vs. Web Workbench)**:
+
+| Input / Gesture | Native GTK 3 (`main.c`, `overlay.c`, `editor_canvas.c`) | Web Workbench (`SnipStudio.tsx`) |
 | :--- | :--- | :--- |
-| `npm run dev` | `vite --port=3000 --host=0.0.0.0` | Starts Vite dev server bound to `0.0.0.0:3000`. |
-| `npm run build` | `vite build` | Bundles production static SPA into `dist/` and copies `public/` (`releases/*`). |
-| `npm run preview` | `vite preview --port=3000 --host=0.0.0.0` | Serves `dist/` locally on port `3000`. |
-| `npm run lint` | `tsc --noEmit` | Runs strict TypeScript compiler verification across `src/` and `tests/`. |
-| `npm run test:ui` | `vitest run` | Runs the 18-test Vitest + React Testing Library Web Workbench UI suite (`tests/web-workbench.test.tsx`). |
-| `npm test` | `bash ./scripts/run-tests.sh` | Runs the full 6-stage verification suite out-of-the-box (`scripts/*.sh` are also `100755` executable). |
-| `npm run build:deb` | `bash ./scripts/build-deb.sh` | Compiles C11 binary, runs C unit tests, builds `xz` `.deb`, and updates `SHA256SUMS` + `releaseInfo.json`. |
+| `PrintScreen` / `SysRq` | System-wide (`XGrabKey` / `GlobalShortcuts`) + in-window capture | Capture-phase `keydown` + `500` ms debounced `keyup` fallback (fires even inside inputs when enabled) |
+| Custom Capture Shortcut (`Ctrl+Shift+S` default) | System-wide + in-window capture; reserves `Ctrl+Z`, `Ctrl+Shift+Z`, `Ctrl+Y`, `Ctrl+C`, `Ctrl+S`, `Ctrl+N`, `Ctrl+O` | Capture-phase `keydown` (blocked inside inputs); reserves `Tab`, `Enter`, `Ctrl/Meta+Z`, `Ctrl/Meta+Shift+Z`, `Ctrl/Meta+Y` |
+| `Ctrl+N` / `Ctrl+O` | Starts new snip / opens file chooser | Not bound (uses `+ New` and `Open Image` buttons) |
+| `Ctrl+C` / `Ctrl+S` | Copies flattened PNG / opens Save dialog (`.png` / `.jpg` / `.jpeg`) | Copies PNG if no DOM text is selected / downloads PNG or JPEG |
+| `Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z` | Undo / Redo / Redo (`40` steps) | Undo / Redo / Redo (`30` steps) |
+| Canvas Zoom (`25%–400%`) | `Ctrl+Plus`/`Equal`, `Ctrl+Shift+Plus`, `Ctrl+Minus`, `Ctrl+0` (`±0.25`) + `Ctrl+Scroll` (`±0.10`) | Toolbar buttons (`±0.25`) + native `{ passive: false }` `Ctrl/Cmd+Wheel` (`±0.25`) — no keyboard zoom shortcuts |
+| Ruler Rotation | Plain `Scroll` over ruler (`±5°`) + drag to move | Plain `Wheel` over ruler (`±5°`) + `#ruler-angle-range` (`0°–179°`) + drag to move |
+| Cancel Gesture | `Escape` or Right-Click (`button == 3`) cancels overlay; `Escape` cancels countdown or Crop | `Escape` only (no Right-Click cancel) in 5-step priority: Shortcut Recorder -> Capture Overlay -> Delay Countdown -> Shortcut Popover -> Crop |
 
-### 7.5 GDBus XDG Desktop Portal Contracts (`capture_backend.c` & `global_hotkey.c`)
-- **Bus & Destination**: Session Bus (`G_BUS_TYPE_SESSION`), `"org.freedesktop.portal.Desktop"`, `"/org/freedesktop/portal/desktop"`.
-- **Screenshot Portal (`capture_backend.c`)**: `"org.freedesktop.portal.Screenshot.Screenshot"` `(sa{sv})` -> `org.freedesktop.portal.Request::Response` `(ua{sv})` returning `"uri": "file:///..."`.
-- **GlobalShortcuts Portal (`global_hotkey.c`)**: Fully asynchronous `"org.freedesktop.portal.GlobalShortcuts"` `CreateSession` -> `BindShortcuts` (binding `"snipclip-print"` and `"snipclip-custom"`) -> `Activated` signal `(osta{sv})`, degrading silently when unsupported by the compositor.
+**Web Workbench `data-testid` Hooks (All 14 Verified in `src/` & `tests/web-workbench.test.tsx`)**:
 
-### 7.6 Keyboard, Pointer & DOM `data-testid` Contracts
+| `data-testid` | Element & File Location | Purpose / Attributes |
+| :--- | :--- | :--- |
+| `capture-overlay-canvas` | `<canvas>` (`src/components/SnipStudio.tsx:1564`) | Active fullscreen capture overlay surface |
+| `snip-launcher-window` | `<div>` (`src/components/SnipStudio.tsx:1593`) | Compact `460×200` launcher frame |
+| `snip-editor-window` | `<div>` (`src/components/SnipStudio.tsx:1716`) | Dynamic workarea-clamped annotation editor frame |
+| `copy-snip-button` | `<button>` (`src/components/SnipStudio.tsx:1884`) | Editor Copy button (`"Copy"` / `"Copied"`) |
+| `save-snip-button` | `<button>` (`src/components/SnipStudio.tsx:1927`) | Editor Save button (`"Save PNG"` / `"Save JPEG"`) |
+| `editor-zoom-level` | `<span>` (`src/components/SnipStudio.tsx:2059`) | Displayed zoom percentage (`"100%"`, `"400%"`) |
+| `snip-editor-canvas` | `<canvas>` (`src/components/SnipStudio.tsx:2126`) | Editor canvas exposing `data-width`, `data-height`, `data-annotations`, `data-zoom` |
+| `detected-protocol-value` | `<dd>` (`src/components/DisplayDetectionPanel.tsx:299`) | Uppercase resolved protocol (`WAYLAND`, `X11`, `HEADLESS`) |
+| `detected-source-value` | `<dd>` (`src/components/DisplayDetectionPanel.tsx:308`) | Resolved startup detection source string |
+| `detected-capture-driver` | `<dd>` (`src/components/DisplayDetectionPanel.tsx:329`) | Resolved screen capture driver label |
+| `detected-clipboard-driver` | `<dd>` (`src/components/DisplayDetectionPanel.tsx:338`) | Resolved clipboard driver label |
+| `github-releases-link` | `<a>` (`src/components/DebReleaseSection.tsx:124`) | Outbound link to `https://github.com/ddastoor/SnipClip/releases` |
+| `copy-fallback-status` | `<p role="status">` (`src/components/DebReleaseSection.tsx:245`) | Conditional honest clipboard fallback message when browser denies `writeText` |
+| `synced-deb-filename` | `<dd>` (`src/components/DebReleaseSection.tsx:283`) | Conditional simulated `.deb` filename in GitHub tag sync preview |
 
-**Keyboard & Pointer Contracts (Native GTK & Web Workbench)**:
-- `PrintScreen` / `SysRq` & Custom Capture Shortcut (`Ctrl+Shift+S` default): Trigger new snip (system-wide + in-window in Native GTK; capture-phase `keydown` + `500ms`-debounced `keyup` in Web Workbench).
-- `Ctrl+N` / `Ctrl+O`: New snip / Open image file (**Native GTK**; Web Workbench uses toolbar `+ New` / `Open Image`).
-- `Ctrl+C` / `Ctrl+S`: Copy flattened PNG to clipboard / Save image (PNG or JPEG in both Native GTK and Web Workbench).
-- `Ctrl+Z` / `Ctrl+Y` (`Ctrl+Shift+Z` in Web): Undo / Redo (`40` steps in Native GTK, `30` steps in Web Workbench).
-- `Ctrl + Plus/Equal`, `Ctrl + Minus`, `Ctrl + 0`, `Ctrl + Scroll/Wheel`: Canvas zoom (`25%–400%` in both Native GTK and Web Workbench).
-- `Scroll/Wheel` over visible Ruler: Rotates ruler by `±5°` in both Native GTK and Web Workbench.
-- `Escape` / Right-Click: Cancels active capture overlay, active delay countdown, or active `Crop` mode in both Native GTK and Web Workbench.
+### 6.4 Public Internal Library & Module API Signatures
 
-**Web Workbench `data-testid` Hooks (All Exercised in `tests/web-workbench.test.tsx`)**:
-- **Core 9 Architectural Hooks**:
-  1. `capture-overlay-canvas` (`src/components/SnipStudio.tsx:1564`) — Active fullscreen capture `<canvas>`.
-  2. `snip-launcher-window` (`src/components/SnipStudio.tsx:1593`) — Compact `460×200` launcher container.
-  3. `snip-editor-window` (`src/components/SnipStudio.tsx:1716`) — Dynamic annotation editor container.
-  4. `snip-editor-canvas` (`src/components/SnipStudio.tsx:2126`) — Editor `<canvas>` (`data-width`, `data-height`, `data-annotations`, `data-zoom`).
-  5. `detected-protocol-value` (`src/components/DisplayDetectionPanel.tsx:299`) — Uppercase resolved protocol (`WAYLAND`, `X11`, `HEADLESS`).
-  6. `detected-source-value` (`src/components/DisplayDetectionPanel.tsx:308`) — Resolved startup detection source string.
-  7. `detected-capture-driver` (`src/components/DisplayDetectionPanel.tsx:329`) — Resolved screen capture driver label.
-  8. `detected-clipboard-driver` (`src/components/DisplayDetectionPanel.tsx:338`) — Resolved clipboard driver label.
-  9. `synced-deb-filename` (`src/components/DebReleaseSection.tsx:283`) — Simulated `.deb` filename in GitHub tag sync preview.
-- **Additional Parity Verification Hooks**:
-  - `copy-snip-button` (`SnipStudio.tsx:1884`), `save-snip-button` (`SnipStudio.tsx:1927`), `editor-zoom-level` (`SnipStudio.tsx:2059`), `github-releases-link` (`DebReleaseSection.tsx:124`), `copy-fallback-status` (`DebReleaseSection.tsx:245`).
+#### Native C Headers (`native/include/*.h` — All 63 Public Functions)
+- **`geometry.h` (`13`)**:
+  - `ScRect sc_normalize_rect(double x1, double y1, double x2, double y2, int max_w, int max_h);`
+  - `ScRect sc_scale_rect_to_pixbuf(ScRect logical_rect, int logical_w, int logical_h, int pixbuf_w, int pixbuf_h);`
+  - `bool sc_polygon_bbox(const ScPoint *pts, size_t count, int max_w, int max_h, ScRect *out_rect);`
+  - `bool sc_point_in_polygon(double px, double py, const ScPoint *pts, size_t count);`
+  - `void sc_compute_arrow_wings(double x1, double y1, double x2, double y2, double stroke_width, ScPoint *out_left, ScPoint *out_right);`
+  - `ScRuler sc_fit_ruler_to_canvas(int canvas_w, int canvas_h, bool visible, double angle_deg);`
+  - `bool sc_point_inside_ruler(double px, double py, const ScRuler *ruler);`
+  - `ScPoint sc_snap_point_to_ruler(double px, double py, const ScRuler *ruler, double snap_threshold);`
+  - `double sc_distance_to_segment(double px, double py, double ax, double ay, double bx, double by);`
+  - `bool sc_hit_test_annotation(double px, double py, ScToolKind kind, const ScPoint *pts, size_t count, double threshold);`
+  - `void sc_compute_window_size(int image_w, int image_h, int workarea_w, int workarea_h, int *out_w, int *out_h);`
+  - `const char *sc_snip_mode_to_string(ScSnipMode mode);`
+  - `bool sc_snip_mode_from_string(const char *str, ScSnipMode *out_mode);`
+- **`display_detect.h` (`9`)**:
+  - `ScDisplaySession sc_detect_display_session_custom(ScGetenvFn getenv_fn, ScHasBinaryFn has_bin_fn, const char *discovered_wayland_sock, const char *discovered_x11_sock, const char *loginctl_type, void *user_data);`
+  - `ScDisplaySession sc_detect_display_session(void);`
+  - `void sc_bootstrap_display_env(const ScDisplaySession *session);`
+  - `void sc_reconcile_with_gdk_backend_name(ScDisplaySession *session, const char *gdk_type_name);`
+  - `int sc_format_display_session_json(const ScDisplaySession *session, char *buf, size_t buf_size);`
+  - `bool sc_normalize_launcher_path(const char *raw_arg, char *out_path, size_t out_size);`
+  - `bool sc_has_binary_in_path(const char *bin_name, void *user_data);`
+  - `bool sc_desktop_is_wlroots(const char *desktop_environment);`
+  - `size_t sc_wayland_capture_plan(const char *desktop_environment, ScHasBinaryFn has_bin_fn, void *user_data, ScWaylandCaptureStep *out_steps, size_t max_steps);`
+- **`capture_backend.h` (`4`)**:
+  - `GdkPixbuf *sc_capture_desktop_pixbuf(const ScDisplaySession *session, bool interactive_window, int *out_origin_x, int *out_origin_y);`
+  - `GdkPixbuf *sc_capture_wayland_window_interactive(void);`
+  - `size_t sc_enumerate_x11_windows(ScWindowInfo *out_windows, size_t max_windows);`
+  - `bool sc_copy_pixbuf_to_clipboard(GdkPixbuf *pixbuf, const ScDisplaySession *session);`
+- **`config_store.h` (`6`)**:
+  - `void sc_config_init_defaults(ScConfig *cfg);`
+  - `bool sc_config_is_valid_delay(int delay_seconds);`
+  - `bool sc_config_resolve_path_custom(const char *xdg_config_home, const char *home, char *out, size_t out_size);`
+  - `bool sc_config_default_path(char *out, size_t out_size);`
+  - `bool sc_config_load(const char *path, ScConfig *cfg);`
+  - `bool sc_config_save(const char *path, const ScConfig *cfg);`
+- **`editor_canvas.h` (`26`)**:
+  - `ScEditorCanvas *sc_editor_canvas_new(ScEditorStateCb on_state_changed, void *user_data);`
+  - `void sc_editor_canvas_free(ScEditorCanvas *ed);`
+  - `GtkWidget *sc_editor_canvas_widget(ScEditorCanvas *ed);`
+  - `void sc_editor_set_pixbuf(ScEditorCanvas *ed, GdkPixbuf *pixbuf);`
+  - `void sc_editor_reset_to_empty(ScEditorCanvas *ed);`
+  - `bool sc_editor_has_image(const ScEditorCanvas *ed);`
+  - `void sc_editor_get_dimensions(const ScEditorCanvas *ed, int *out_w, int *out_h);`
+  - `void sc_editor_set_tool(ScEditorCanvas *ed, ScToolKind tool);`
+  - `ScToolKind sc_editor_get_tool(const ScEditorCanvas *ed);`
+  - `void sc_editor_set_color_rgba(ScEditorCanvas *ed, const GdkRGBA *rgba);`
+  - `void sc_editor_get_color_rgba(const ScEditorCanvas *ed, GdkRGBA *out_rgba);`
+  - `void sc_editor_set_stroke_width(ScEditorCanvas *ed, double width);`
+  - `double sc_editor_get_stroke_width(const ScEditorCanvas *ed);`
+  - `void sc_editor_set_ruler_visible(ScEditorCanvas *ed, bool visible);`
+  - `bool sc_editor_get_ruler_visible(const ScEditorCanvas *ed);`
+  - `void sc_editor_set_zoom(ScEditorCanvas *ed, double zoom);`
+  - `double sc_editor_get_zoom(const ScEditorCanvas *ed);`
+  - `bool sc_editor_can_undo(const ScEditorCanvas *ed);`
+  - `bool sc_editor_can_redo(const ScEditorCanvas *ed);`
+  - `void sc_editor_undo(ScEditorCanvas *ed);`
+  - `void sc_editor_redo(ScEditorCanvas *ed);`
+  - `void sc_editor_clear_ink(ScEditorCanvas *ed);`
+  - `bool sc_editor_is_crop_active(const ScEditorCanvas *ed);`
+  - `void sc_editor_apply_crop(ScEditorCanvas *ed);`
+  - `void sc_editor_cancel_crop(ScEditorCanvas *ed);`
+  - `GdkPixbuf *sc_editor_render_pixbuf(const ScEditorCanvas *ed);`
+- **`global_hotkey.h` (`4`)**:
+  - `ScGlobalHotkey *sc_global_hotkey_new(const ScDisplaySession *session, ScHotkeyActivatedFn on_activated, void *user_data);`
+  - `bool sc_global_hotkey_bind(ScGlobalHotkey *hk, guint custom_keyval, GdkModifierType custom_mods);`
+  - `int sc_global_hotkey_x11_conflicts(const ScGlobalHotkey *hk);`
+  - `void sc_global_hotkey_free(ScGlobalHotkey *hk);`
+- **`overlay.h` (`1`)**:
+  - `void sc_launch_capture_overlay(GdkPixbuf *desktop_pixbuf, int origin_x, int origin_y, ScSnipMode initial_mode, const ScWindowInfo *windows, size_t window_count, ScSnipCompletedFn on_completed, ScSnipCancelledFn on_cancelled, ScSnipWindowRecaptureFn on_window_recapture, void *user_data);`
+
+#### TypeScript Module Exports (`src/`)
+- **`src/utils/snipEngine.ts` (`8` constants, `17` pure non-throwing functions)**:
+  - Constants: `LAUNCHER_WINDOW_WIDTH = 460`, `LAUNCHER_WINDOW_HEIGHT = 200`, `EDITOR_MIN_WIDTH = 560`, `EDITOR_MIN_HEIGHT = 380`, `EDITOR_CHROME_WIDTH = 48`, `EDITOR_CHROME_HEIGHT = 136`, `DEFAULT_CUSTOM_SHORTCUT`, `SHORTCUT_PRESETS` (`4` presets).
+  - Functions:
+    - `computeSnipWindowDimensions(imageWidth: number, imageHeight: number, workareaWidth = 1920, workareaHeight = 1080): SnipWindowDimensions`
+    - `detectLinuxDisplaySession(env: LinuxEnvInput, bins: LinuxBinarySet): DetectedSessionResult`
+    - `normalizeRect(start: Point2D, end: Point2D, maxWidth: number, maxHeight: number): RectBounds`
+    - `computePolygonBounds(points: Point2D[], maxWidth: number, maxHeight: number): RectBounds | null`
+    - `fitRulerToCanvas(canvasWidth: number, canvasHeight: number, prev?: Partial<RulerState>): RulerState`
+    - `snapPointToRuler(point: Point2D, ruler: RulerState, snapThreshold = 18): Point2D`
+    - `hitTestAnnotation(point: Point2D, op: AnnotationOperation, threshold = 14): boolean`
+    - `resolveVersionReleaseMetadata(rawTagOrVersion: string): ReleaseVersionSync`
+    - `isModifierOnlyKey(key: string): boolean`
+    - `isPrintScreenKey(key: string, code?: string): boolean`
+    - `normalizeShortcutKey(key: string, code?: string): string`
+    - `formatShortcutBinding(binding: ShortcutBinding): string`
+    - `parseShortcutString(formatted: string): ShortcutBinding | null`
+    - `isEditableElement(target: { tagName?: string; isContentEditable?: boolean } | null | undefined): boolean`
+    - `validateRecordedShortcut(event: KeyboardEventLike): ShortcutValidationResult`
+    - `matchesShortcutBinding(event: KeyboardEventLike, binding: ShortcutBinding): boolean`
+    - `evaluateCaptureShortcut(event: KeyboardEventLike, options: CaptureShortcutCheckOptions): CaptureShortcutCheckResult`
+- **`src/utils/desktopScene.ts`**: `DESKTOP_WIDTH = 1120`, `DESKTOP_HEIGHT = 620`, `SIMULATED_WINDOWS` (`3` windows: `win-terminal`, `win-monitor`, `win-notes`), `renderSimulatedDebianDesktop(version: string, protocol: DisplayProtocol, desktopName: string, captureDriver: string): HTMLCanvasElement`, `extractSubCanvas(source: HTMLCanvasElement, x: number, y: number, width: number, height: number): HTMLCanvasElement`.
+- **`src/utils/debDownload.ts`**: `decodeBase64ToBytes(base64: string): Uint8Array` (may throw `DOMException` in browser `atob` on invalid base64), `isValidDebianArchiveBytes(bytes: Uint8Array): boolean`, `downloadVerifiedDebPackage(release: DebReleasePayload): Promise<void>` (throws `Error` if fallback `fetch` returns `!response.ok` or if fetched bytes fail `isValidDebianArchiveBytes`), `downloadVerifiedSha256Sums(release: DebReleasePayload): void`.
+- **`src/App.tsx` & `src/components/*.tsx`**: `App` (named + default export, `App.tsx`), `Header` (`Header.tsx`), `MIN_EDITOR_ZOOM = 0.25`, `MAX_EDITOR_ZOOM = 4`, `ExportFormat`, `SnipStudio` (`SnipStudio.tsx`), `SESSION_PRESETS`, `DisplayDetectionPanel` (`DisplayDetectionPanel.tsx`), `GITHUB_REPO_URL`, `GITHUB_RELEASES_URL`, `DebReleaseSection` (`DebReleaseSection.tsx`).
 
 ---
 
-## 8. Complete Feature Implementation Matrix
+## 7. Core Domain Logic, Algorithms & Workflows
 
-| Feature / Capability | Key Files | Current As-Is Behavior | Status | Notes & Caveats |
-| :--- | :--- | :--- | :--- | :--- |
-| **Native 64-bit ELF Compilation & Symbol Stripping** | `native/Makefile`, `native/src/*.c` | Compiles 8 C11 source files with `-O2 -Wall -Wextra -D_FORTIFY_SOURCE=2` and strips binary (`129,240` B). | **Implemented & Verified** | Official cross-distro release `.deb` binaries for Debian 12 / Ubuntu 22.04 must be built via `release-deb.yml` (`debian:bookworm`, `<= GLIBC_2.36`). |
-| **7-Tier Startup X11/Wayland Auto-Detection & 1:1 Capture Plan** | `native/src/display_detect.c`, `native/src/capture_backend.c`, `src/utils/snipEngine.ts` | Probes env vars, `loginctl`, Wayland runtime sockets, and `/tmp/.X11-unix`, reconciles with `GdkDisplay`, and aligns `capture_driver` 1:1 with `sc_wayland_capture_plan()`. | **Implemented & Verified** | Verified across `139` C unit assertions, `10` Python integration tests, and `18` TS parity tests. |
-| **Compact `460×200` Launcher & Dynamic Workarea-Clamped Editor** | `native/src/geometry.c`, `native/src/main.c`, `src/utils/snipEngine.ts` | Opens at `460×200` (`launcher_min_w <= 460`); expands on snip/open to `image + 48×136` clamped between `560×380` (`editor_min_w <= 560`) and `80%` monitor workarea. | **Implemented & Verified** | Verified under live `Xvfb` (`--print-ui-metrics`) and in Vitest UI tests. |
-| **HiDPI Scale Compensation & Multi-Monitor Fullscreen Overlay** | `native/src/geometry.c`, `native/src/overlay.c`, `native/src/capture_backend.c` | Maps logical widget selections to physical HiDPI `GdkPixbuf` pixels via `sc_scale_rect_to_pixbuf`, sets `GDK_FULLSCREEN_ON_ALL_MONITORS`, and captures multi-head monitor union. | **Implemented & Verified** | `1x`, `1.5x`, and `2x` scaling verified in `test_native.c`. |
-| **X11 Window Snapping & Wayland Interactive Window Recapture** | `native/src/main.c`, `native/src/capture_backend.c`, `native/src/overlay.c` | Always pre-enumerates X11 windows before overlay launch so switching to `Window` mode mid-capture snaps windows; Wayland `Window` button invokes `on_window_recapture` (`XDG Portal`). | **Implemented & Verified** | Never silently captures the full desktop when user switches to `Window` mode on Wayland. |
-| **10 Canvas Annotation Tools + Ruler + `400%` Zoom + Undo/Redo** | `native/src/editor_canvas.c`, `native/tests/test_editor_gtk.c`, `src/components/SnipStudio.tsx` | Pen, Highlighter, Stroke Eraser, Rect, Ellipse, Line, Arrow, Redact, alpha-preserving Pixelate, Crop, rotatable Ruler (`±5°` wheel + `18px` snap), `25%–400%` zoom (`Ctrl+Wheel`), Undo/Redo. | **Implemented & Verified** | Verified by `309` headless GTK 3 / Cairo checks in `test_editor_gtk.c` and `18` Vitest UI tests in `web-workbench.test.tsx`. |
-| **Clipboard Persistence (`GtkClipboard` + `wl-copy` / `xclip`)** | `native/src/capture_backend.c`, `src/components/SnipStudio.tsx`, `src/components/DebReleaseSection.tsx` | Pipes PNG to `wl-copy` or `xclip` (`SIGPIPE`-safe, no false `xsel` claim); Web Workbench shows `"Copied"` only after `navigator.clipboard` succeeds. | **Implemented & Verified** | Restricted browser iframes display explicit fallback guidance instead of false checkmarks. |
-| **PNG/JPEG Export, File Error Dialogs & `%f` / `file://` Open** | `native/src/main.c`, `src/components/SnipStudio.tsx` | Native GTK auto-appends `.png` on extensionless saves and surfaces `GError` modal dialogs; Web Workbench supports toggled `PNG` and `JPEG` export. | **Implemented & Verified** | Transparent freeform areas composite onto white when exporting JPEG in Web Workbench. |
-| **Preference Persistence (`config.ini` + `localStorage`) & Global Hotkeys** | `native/src/config_store.c`, `native/src/global_hotkey.c`, `native/src/main.c` | Saves `snip_mode`, `delay_seconds`, and `custom_shortcut` in `$XDG_CONFIG_HOME/snipclip/config.ini`; binds system-wide `XGrabKey` / Wayland `GlobalShortcuts` + `--background` mode. | **Implemented & Verified** | X11 `BadAccess` collision safety verified under `Xvfb` in `test_native_elf_and_deb.py`. |
-| **Cross-Distro `xz` `.deb` Packaging & Canonical `ddastoor/SnipClip` Metadata** | `scripts/build-deb.sh`, `scripts/generate_icons.py`, `src/components/DebReleaseSection.tsx` | Builds `dpkg-deb -Zxz` archive with `t64 \| pre-t64` `Depends`, 16 files, `md5sums`, `</dev/null` maintainer scripts, `io.github.ddastoor` AppStream XML, and `?raw` workflow preview. | **Implemented & Verified** | Enforced by `test_package_metadata_uses_canonical_ddastoor_snipclip_upstream` and `web-workbench.test.tsx`. |
-| **Out-of-the-Box 6-Stage `npm test` & `npm run build:deb`** | `package.json`, `scripts/run-tests.sh`, `scripts/build-deb.sh` | Tracked as `100755` in Git and invoked via `bash ./scripts/...` in `package.json`. | **Implemented & Verified** | Runs cleanly on any fresh `git clone` with zero manual `chmod` steps. |
+### 7.1 Display Detection Cascade, Capture Plan & Reconciliation (`display_detect.c` & `snipEngine.ts`)
+- **`sc_desktop_is_wlroots()`**: Case-insensitive substring match against `sway`, `hyprland`, `river`, and `wayfire`.
+- **`sc_wayland_capture_plan()`**: On `wlroots` desktops with `grim` available, selects `GRIM -> PORTAL -> SPECTACLE -> GNOME_SCREENSHOT -> GDK_ROOT`. Otherwise, if `dbus-daemon` or `gdbus` is available, selects `PORTAL -> GRIM -> SPECTACLE -> GNOME_SCREENSHOT -> GDK_ROOT`; without D-Bus, prioritizes available CLI tools (`GRIM`, `SPECTACLE`, `GNOME_SCREENSHOT`) before `PORTAL -> GDK_ROOT`. `capture_backend.c` iterates the exact array returned by `sc_wayland_capture_plan()` so reported `capture_driver` telemetry matches execution 1:1.
+- **Clipboard Driver Reporting**: On Wayland, reports `wl-copy` + `GtkClipboard` (`wl-copy + GtkClipboard` in `snipEngine.ts`). On X11, reports `"GtkClipboard + xclip"` (`'xclip + GtkClipboard'` in `snipEngine.ts`) or `"GtkClipboard (X11)"` (`'GtkClipboard'` in `snipEngine.ts`). `xsel` is explicitly excluded because it cannot reliably persist binary `image/png` clipboard targets.
+- **`sc_reconcile_with_gdk_backend_name()`**: Reconciles `ScDisplaySession` after `gtk_init_check()` against `GdkWaylandDisplay` vs `GdkX11Display` so Wayland-over-XWayland or X11 fallback updates `protocol`, `capture_driver`, `clipboard_driver`, and `supports_window_enumeration` accurately.
 
----
+### 7.2 Geometric Normalization, HiDPI Scaling, Ruler Snapping & Window Sizing (`geometry.c` & `snipEngine.ts`)
+- **`sc_normalize_rect` / `normalizeRect`**: Sorts inverted `(x1, y1)` / `(x2, y2)` endpoints, clamps to `[0, max_w] × [0, max_h]` when bounds `> 0`, rounds edges via `llround` (`Math.round`), and clamps `width <= max_w - x` / `height <= max_h - y` so independent half-pixel rounding (e.g., `x1 = 99.5`, `width = 1`) never overflows `GdkPixbuf` pixel boundaries.
+- **`sc_scale_rect_to_pixbuf`**: Converts logical overlay coordinates (`logical_w × logical_h`) into physical `GdkPixbuf` pixel coordinates (`pixbuf_w × pixbuf_h`) by expanding outward (`floor` on top-left, `ceil` on bottom-right) and clamping within `[0, pixbuf_w] × [0, pixbuf_h]`.
+- **`sc_polygon_bbox` / `sc_point_in_polygon`**: Requires `>= 3` lasso vertices and `width >= 8 && height >= 8` physical px; uses even-odd ray casting (`sc_point_in_polygon`) to clip freeform regions onto a transparent `RGBA` buffer (preserving per-pixel transparency outside the lasso).
+- **`sc_fit_ruler_to_canvas` & `sc_snap_point_to_ruler`**: Centers the ruler across `canvas_w × canvas_h` preserving visibility and angle, projects pointer positions onto the ruler's unit normal/tangent axes, and snaps points orthogonally onto the nearer straight edge when `|perp ± half_thickness| <= 18` px and `|along| <= length / 2 + 16` px (`snapPointToRuler` in `snipEngine.ts:340`). Dragging and wheel-rotating the ruler in `SnipStudio.tsx:120` hit-tests `|perp| <= halfThickness - 2`.
+- **`sc_hit_test_annotation` / `hitTestAnnotation`**: Evaluates point-to-segment distance (`14` px threshold) for `Pen`, `Highlighter`, `Line`, `Arrow` (segments), and rectangular/elliptical perimeter or interior for `Rect`, `Ellipse`, `Redact`, `Pixelate`.
+- **`sc_compute_window_size` / `computeSnipWindowDimensions`**: Empty state returns `460×200`. Loaded state adds `48×136` chrome and clamps to `[560, max_w] × [380, max_h]` where `max_w = max(320, 0.80 * workarea_w)` and `max_h = max(240, 0.80 * workarea_h)` (`1100×760` fallback in `geometry.c:308–309` when monitor workarea `<= 0`; `1280×820` simulated workarea in `SnipStudio.tsx:1301`).
 
-## 9. External Integrations, Security & Environment Variables
+### 7.3 Annotation Rendering, Alpha-Preserving Pixelate, JPEG Export, Crop & Undo/Redo
+- **10 Canvas Tools (`editor_canvas.c` & `SnipStudio.tsx`)**: `Pen`, `Highlighter` (`0.42` alpha, `4.5×` stroke width in `editor_canvas.c:466`), `Eraser` (stroke hit-test delete), `Rect`, `Ellipse`, `Line`, `Arrow` (`sc_compute_arrow_wings`), `Redact` (opaque black fill), `Pixelate`, and `Crop`.
+- **Alpha-Preserving `10×10` Pixelate Mosaic**: `draw_pixelate_mosaic` in `editor_canvas.c` divides regions `>= 4×4` px (`>= 6×6` px in `SnipStudio.tsx:217`) into `10×10` grid blocks, skipping any block whose sampled center pixel has `alpha == 0` on 4-channel `GdkPixbuf` buffers so transparent areas outside a `Freeform` lasso snip remain transparent. In `SnipStudio.tsx`, `Pixelate` always samples from pristine `baseCanvas` rather than the accumulated ink layer.
+- **White-Matte JPEG Alpha Compositing**: Both Native GTK (`main.c:705–731`, when saving `.jpg`/`.jpeg` with `gdk_pixbuf_get_has_alpha`) and Web Workbench (`SnipStudio.tsx:569–585`) composite transparent pixels onto opaque `#ffffff` before encoding JPEG at `92` (`0.92`) quality.
+- **Crop & Undo/Redo Stacks**: Applying Crop flattens active strokes onto the cropped subimage (`sc_editor_apply_crop` guards `gdk_pixbuf_new_subpixbuf` `NULL` returns), resets Crop mode (`SnipStudio.tsx:378–382` also resets `Crop -> Pen` automatically on any `baseCanvas` replacement), pushes a deep-copied snapshot to the undo stack (`SC_MAX_HISTORY = 40` in C; `30` in Web), and refits the ruler.
 
-### 9.1 External OS & Network Integrations
-1. **XDG Desktop Portal via GDBus (`capture_backend.c`, `global_hotkey.c`)**: Session D-Bus client for `org.freedesktop.portal.Screenshot` and asynchronous `org.freedesktop.portal.GlobalShortcuts`.
-2. **X11 Server via `libX11` & GDK (`capture_backend.c`, `global_hotkey.c`)**: `_NET_CLIENT_LIST_STACKING` window enumeration and root-window `XGrabKey` registration behind scoped X11 error traps.
-3. **Optional Linux Helper Binaries**: `grim`, `spectacle`, `gnome-screenshot` (`g_spawn_sync` argv arrays), `wl-copy`, `xclip` (`g_spawn_async_with_pipes` argv arrays), and `loginctl` (`popen` with `[A-Za-z0-9_-]` session-ID whitelist).
-4. **Google Fonts CDN (`index.html`)**: Loads `Plus Jakarta Sans` and `JetBrains Mono` with local `ui-sans-serif` / `ui-monospace` fallbacks.
-5. **GitHub Actions CI & Releases (`.github/workflows/ci.yml`, `.github/workflows/release-deb.yml`)**: Automated 6-stage CI gate on `ubuntu-latest` and ABI-portable `debian:bookworm` `.deb` release publisher.
-
-### 9.2 Security Boundaries & Sanitization Posture
-- **Shell-Injection Mitigation**: `probe_loginctl_type()` strictly whitelists `XDG_SESSION_ID` to `[A-Za-z0-9_-]`; all capture/clipboard helpers use `g_spawn_*` `argv[]` arrays (`never` `sh -c`).
-- **Format-String & JSON Escaping Hardening**: `app_show_message_dialog()` always passes untrusted filenames/`GError` strings through `"%s"`, and `sc_format_display_session_json()` escapes quotes, backslashes, and `< 0x20` control characters (`\u00XX`).
-- **Atomic `0700`/`0600` Config Writes**: `sc_config_save()` creates `$XDG_CONFIG_HOME/snipclip` with `0700` permissions and writes `0600` temp files (`fsync` + `rename`) accepting printable ASCII shortcuts only.
-- **Fortified C Compilation & `SIGPIPE` Safety**: Compiled with `-std=c11 -O2 -Wall -Wextra -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2`; `pipe_png_to_daemon()` ignores `SIGPIPE` so early helper termination never kills SnipClip.
-- **Archive Magic-Byte Verification & `.env*` Protection**: `isValidDebianArchiveBytes()` enforces `!<arch>\n` + `"debian-binary"` headers, and `.gitignore` excludes `.env` and `.env.*`.
-
-### 9.3 Complete Environment Variable Reference Table
-
-| Variable Name | Required? | Used In (Exact Files) | Purpose & Expected Format | Local Dev Default / Notes |
-| :--- | :--- | :--- | :--- | :--- |
-| `XDG_SESSION_TYPE` | Optional (OS) | `native/src/display_detect.c`, `linux/tests/test_native_elf_and_deb.py`, `src/utils/snipEngine.ts` | Primary session protocol identifier (`wayland`, `x11`, `tty`, `unspecified`). | Set by Linux display manager. |
-| `WAYLAND_DISPLAY` | Optional (OS) | `native/src/display_detect.c`, `linux/tests/test_native_elf_and_deb.py`, `src/utils/snipEngine.ts` | Wayland socket name (`wayland-0`). Auto-backfilled from `$XDG_RUNTIME_DIR` if blank. | Set in Wayland sessions. |
-| `DISPLAY` | Optional (OS) | `native/src/display_detect.c`, `native/tests/test_native.c`, `linux/tests/test_native_elf_and_deb.py`, `src/utils/snipEngine.ts` | X11/XWayland display (`:0`, `:99`). Auto-backfilled from `/tmp/.X11-unix/X*` if blank on X11. | Set in X11/XWayland or `xvfb-run`. |
-| `XDG_CURRENT_DESKTOP` | Optional (OS) | `native/src/display_detect.c`, `linux/tests/test_native_elf_and_deb.py`, `src/utils/snipEngine.ts` | Desktop identifier (`ubuntu:GNOME`, `KDE`, `XFCE`, `sway`, `Hyprland`). | Falls back to `DESKTOP_SESSION`, then `"Generic Linux Desktop"`. |
-| `DESKTOP_SESSION` | Optional (OS) | `native/src/display_detect.c` | Secondary desktop identifier when `XDG_CURRENT_DESKTOP` is empty. | Empty fallback -> `"Generic Linux Desktop"`. |
-| `XDG_RUNTIME_DIR` | Optional (OS) | `native/src/display_detect.c`, `linux/tests/test_native_elf_and_deb.py` | Directory scanned for `wayland-*` sockets; backfilled to `/run/user/<uid>` if unset. | Typically `/run/user/1000`. |
-| `XDG_SESSION_ID` | Optional (OS) | `native/src/display_detect.c` | Session ID passed to `loginctl show-session <id> -p Type --value` (`[A-Za-z0-9_-]` only). | Falls back to `loginctl show-user <uid>`. |
-| `XDG_CONFIG_HOME` | Optional (OS) | `native/src/config_store.c`, `native/tests/test_native.c`, `linux/tests/test_native_elf_and_deb.py` | Base directory for `snipclip/config.ini` (must be absolute path starting with `/`). | Falls back to `$HOME/.config/snipclip/config.ini`. |
-| `GDK_BACKEND` | Optional (GTK) | `native/src/display_detect.c`, `linux/tests/test_native_elf_and_deb.py` | Controls GTK 3 backend selection (`wayland,x11`, `x11`, `broadway`). | Auto-set before `gtk_init_check()` only when unset. |
-| `PATH` | Optional (OS) | `native/src/display_detect.c`, `linux/tests/test_native_elf_and_deb.py` | Search path for `grim`, `spectacle`, `gnome-screenshot`, `wl-copy`, `xclip`, `gdbus`, `loginctl`. | Falls back to `"/usr/local/bin:/usr/bin:/bin"`. |
-| `HOME` | Optional (OS) | `native/src/config_store.c`, `linux/tests/test_native_elf_and_deb.py`, GLib | User home directory for `~/.config/snipclip/config.ini` and `~/Pictures`. | Standard Linux `$HOME`. |
-| `CC` / `PKG_CONFIG` | Optional (Build) | `native/Makefile` | C compiler (`gcc`) and `pkg-config` binary overrides. | Defaults to `gcc` / `pkg-config`. |
-| `DEB_ARCH` | Optional (Build) | `scripts/build-deb.sh` | Overrides Debian package architecture in `.deb` filename, `snipclip_version.h`, and `DEBIAN/control`. | Defaults to `$(dpkg --print-architecture)` or `amd64`. |
-| `GITHUB_REF_NAME` / `GITHUB_REF` / `GITHUB_OUTPUT` | Optional (CI) | `scripts/build-deb.sh`, `.github/workflows/release-deb.yml` | GitHub Actions tag/branch version resolution and workflow step outputs. | Unset locally (`build-deb.sh` reads `VERSION`). |
-| `DISABLE_HMR` | Optional (Web) | `vite.config.ts` (`line 18`) | Disables Vite HMR WebSocket when `DISABLE_HMR === 'true'`. | Unset locally (HMR enabled on port `3000`). |
+### 7.4 X11 Window Stacking, Global Hotkeys, Icon SDF Rasterizer & `.deb` Validation
+- **X11 Window Enumeration (`capture_backend.c`)**: Reads `_NET_CLIENT_LIST_STACKING` (fallback `_NET_CLIENT_LIST`, capped at `1024` `XA_WINDOW` entries) in reverse top-to-bottom order up to `SC_MAX_WINDOWS = 128`, ignoring windows `< 24×24` px, and capturing `_NET_WM_NAME`/`WM_NAME` (`128` longs max).
+- **X11 & Wayland Global Hotkeys (`global_hotkey.c`)**: X11 calls `XGrabKey` on `DefaultRootWindow` across 4 lock-mask combinations (`0`, `Mod2Mask`, `LockMask`, `Mod2Mask | LockMask`) behind `x11_grab_err_handler`, incrementing `x11_conflicts` on `BadAccess` instead of aborting GTK.
+- **Web Linux WM `PrintScreen` Fallback (`SnipStudio.tsx:706–724`)**: Because Linux window managers often swallow `PrintScreen` `keydown` and deliver only `keyup`, capture-phase `keyup` triggers capture if `Date.now() - lastPrintScreenKeyDownAtRef.current > 500` ms.
+- **Icon Rasterizer (`scripts/generate_icons.py`)**: Pure-Python 2×2-supersampled SDF renderer drawing `#0F172A` rounded rect, `#38BDF8` dashed frame, and `#F8FAFC` scissors into 8-bit RGBA zlib level-9 PNGs (`16..256` px).
+- **Debian Archive Magic-Byte Check (`src/utils/debDownload.ts`)**: `isValidDebianArchiveBytes` requires `bytes.byteLength >= 72`, exact `!<arch>\n` header (`0..7`), and `"debian-binary"` member name (`8..21`), rejecting HTML error pages or truncated responses.
 
 ---
 
-## 10. Local Clone, Setup & Verification Guide
+## 8. Authentication, Authorization & Security Controls
 
-### 10.1 Step-by-Step Clean Local Bootstrap (Debian / Ubuntu Linux)
+- **User Authentication / Session Tokens / RBAC**: **Not Applicable** — SnipClip has no user accounts, login flows, JWTs, OAuth tokens, cookies, or multi-tenant authorization roles.
+- **OS & Compositor Permission Boundaries**:
+  - **Wayland**: Screen pixel access and global shortcuts are mediated by the user's compositor via `xdg-desktop-portal` (`org.freedesktop.portal.Screenshot` and `org.freedesktop.portal.GlobalShortcuts`), requiring user consent when `interactive=true`.
+  - **X11**: Runs under the active user's X11 session authority (`XAUTHORITY`), grabbing `PrintScreen` and custom shortcut keys on the root window without elevated privileges.
+- **Input Sanitization, Injection Prevention & File Hardening**:
+  - **Shell-Injection Mitigation**: `probe_loginctl_type()` (`display_detect.c:213`) strictly whitelists `XDG_SESSION_ID` characters to `[A-Za-z0-9_-]` before `popen("loginctl show-session <id> -p Type --value", "r")`; all capture and clipboard helpers (`grim`, `spectacle`, `gnome-screenshot`, `wl-copy`, `xclip`) execute via `g_spawn_sync` / `g_spawn_async_with_pipes` `argv[]` arrays (`never` `sh -c`).
+  - **Format-String & JSON Control-Byte Hardening**: `app_show_message_dialog()` (`main.c:98–112`) always passes untrusted filenames/`GError` text via `"%s"`, and `sc_format_display_session_json()` (`display_detect.c`) escapes `"`, `\`, and `< 0x20` control bytes as `\u00XX`.
+  - **Atomic `0700`/`0600` Config Writes**: `sc_config_save()` (`config_store.c`) creates `$XDG_CONFIG_HOME/snipclip` with `0700` permissions, validates printable ASCII shortcuts (`0x20..0x7e`), and writes `0600` `<path>.tmp.<pid>` (`fflush` + `fsync` + `rename`).
+  - **Fortified C Build & `SIGPIPE` Safety**: `native/Makefile` compiles with `-std=c11 -O2 -Wall -Wextra -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2`; `pipe_png_to_daemon()` (`capture_backend.c:506`) sets `signal(SIGPIPE, SIG_IGN)` so premature `wl-copy`/`xclip` exit never crashes SnipClip.
+  - **Release Tag & Archive Verification**: `resolveVersionReleaseMetadata()` and `scripts/build-deb.sh` enforce Debian semver regex (`^[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$`); `isValidDebianArchiveBytes()` verifies `ar` headers; `.gitignore` excludes `.env` and `.env.*` (`!.env.example`).
+
+---
+
+## 9. External Integrations & Third-Party Services
+
+1. **XDG Desktop Portal via Session GDBus (`native/src/capture_backend.c`, `native/src/global_hotkey.c`)**: Invokes `org.freedesktop.portal.Screenshot.Screenshot`, `org.freedesktop.portal.GlobalShortcuts.{CreateSession,BindShortcuts,Activated}`, and `org.freedesktop.portal.Session.Close` over `G_BUS_TYPE_SESSION`.
+2. **X11 Server via `libX11` & GDK (`native/src/capture_backend.c`, `native/src/global_hotkey.c`)**: Queries `_NET_CLIENT_LIST_STACKING`, `_NET_CLIENT_LIST`, `_NET_WM_NAME`, `WM_NAME`, and registers root `XGrabKey` bindings behind scoped `XSetErrorHandler` guards.
+3. **Optional Linux Desktop CLI Helpers (`native/src/capture_backend.c`, `native/src/display_detect.c`)**: `grim`, `spectacle`, `gnome-screenshot` (screenshot fallback), `wl-copy`, `xclip` (clipboard persistence), `gdbus` (portal presence probe), and `loginctl` (session type lookup).
+4. **Google Fonts CDN (`index.html`)**: Loads `Plus Jakarta Sans` (`400;500;600;700`) and `JetBrains Mono` (`400;500;600`) with local `ui-sans-serif` / `ui-monospace` fallbacks (`src/index.css`).
+5. **GitHub Actions & GitHub Releases (`.github/workflows/ci.yml`, `.github/workflows/release-deb.yml`, `src/components/DebReleaseSection.tsx`)**: Automated CI verification on `ubuntu-latest`, ABI-portable `debian:bookworm` `.deb` release publishing via `softprops/action-gh-release@v2`, and static outbound links to `https://github.com/ddastoor/SnipClip`.
+6. **Zero Telemetry / AI / Cloud APIs**: SnipClip makes zero runtime HTTP API calls, sends zero crash/usage telemetry, and has no AI/LLM runtime dependency (historical `GEMINI_API_KEY` was removed from the codebase).
+
+---
+
+## 10. Configuration, Environment Variables & Feature Flags
+
+There are **no feature flags** in SnipClip. Every environment variable, build variable, and persistent configuration key observed in the repository is cataloged below:
+
+| Name | Source / File | Type | Required? | Default Value | Exact Effect |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `XDG_SESSION_TYPE` | `display_detect.c:342,444`, `test_native.c:33`, `test_native_elf_and_deb.py`, `snipEngine.ts` | OS Env (`string`) | Optional | Set by display manager (empty if unset) | Trimmed/lowercased; drives Tier 1 (`wayland`) and Tier 2 (`x11`) display protocol detection. |
+| `WAYLAND_DISPLAY` | `display_detect.c:349,448,474,476`, `test_native.c:34`, `test_native_elf_and_deb.py`, `snipEngine.ts` | OS Env (`string`) | Optional | Auto-backfilled from `$XDG_RUNTIME_DIR/wayland-*` on Wayland | Identifies Wayland compositor socket; Tier 3 detection when `XDG_SESSION_TYPE` is unset. |
+| `DISPLAY` | `display_detect.c:350,488,490`, `test_native.c:35,243..255`, `test_native_elf_and_deb.py`, `snipEngine.ts` | OS Env (`string`) | Optional | Auto-backfilled from `/tmp/.X11-unix/X*` on X11 | Identifies X11/XWayland display (`:0`, `:99`); Tier 4 detection when `WAYLAND_DISPLAY` is empty. |
+| `XDG_CURRENT_DESKTOP` | `display_detect.c:352`, `test_native.c:36`, `test_native_elf_and_deb.py`, `snipEngine.ts` | OS Env (`string`) | Optional | `"Generic Linux Desktop"` (via `DESKTOP_SESSION` in C; direct fallback in TS) | Identifies desktop environment and enables `wlroots` (`sway`, `hyprland`, `river`, `wayfire`) capture planning. |
+| `DESKTOP_SESSION` | `display_detect.c:353` | OS Env (`string`) | Optional | Empty -> `"Generic Linux Desktop"` | Secondary desktop environment fallback in native C when `XDG_CURRENT_DESKTOP` is unset/empty (not present in TS `LinuxEnvInput`). |
+| `XDG_RUNTIME_DIR` | `display_detect.c:431,478,484`, `test_native_elf_and_deb.py` | OS Env (`path`) | Optional | Backfilled to `/run/user/<uid>` on Wayland if directory exists | Directory scanned via `stat()`/`S_ISSOCK()` for live `wayland-[0-9]*` sockets. |
+| `XDG_SESSION_ID` | `display_detect.c:213` | OS Env (`string`) | Optional | Falls back to `loginctl show-user <uid>` | Whitelisted to `[A-Za-z0-9_-]` and passed to `loginctl show-session <id> -p Type --value`. |
+| `XDG_CONFIG_HOME` | `config_store.c:47`, `test_native.c`, `test_native_elf_and_deb.py` | OS Env (`abs path`) | Optional | `$HOME/.config` (if unset or not starting with `'/'`) | Base directory for `$XDG_CONFIG_HOME/snipclip/config.ini`. |
+| `HOME` | `config_store.c:47`, `test_native_elf_and_deb.py`, GLib | OS Env (`abs path`) | Optional | Standard Linux `$HOME` | Fallback base for `~/.config/snipclip/config.ini` and user directories. |
+| `XDG_PICTURES_DIR` | `main.c:657` (via `g_get_user_special_dir(G_USER_DIRECTORY_PICTURES)`) | XDG User Dir | Optional | Unset if `user-dirs.dirs` missing (dialog uses default folder) | Sets initial directory of GTK's Save Snip file chooser. |
+| `TMPDIR` | `test_native.c:357`, `capture_backend.c:237` (via `g_file_open_tmp`) | OS Env (`abs path`) | Optional | `"/tmp"` (if unset or not starting with `'/'` in `test_native.c`) | Base directory for `snipclip_cfg_test_XXXXXX` and Wayland CLI temporary PNG files. |
+| `DBUS_SESSION_BUS_ADDRESS` | `capture_backend.c:78`, `global_hotkey.c:535` (via GIO `g_bus_get*`) | OS Env (`URI`) | Optional | Standard user session bus | Locates session D-Bus for `org.freedesktop.portal.{Screenshot,GlobalShortcuts}`. |
+| `GDK_BACKEND` | `display_detect.c:469,471`, `test_native_elf_and_deb.py` | GTK Env (`string`) | Optional | Auto-set (`"wayland,x11"`, `"x11"`) only when unset/empty | Controls GTK 3 backend initialization before `gtk_init_check()`. |
+| `PATH` | `display_detect.c:46`, `capture_backend.c`, `test_native_elf_and_deb.py` | OS Env (`colon list`) | Optional | `"/usr/local/bin:/usr/bin:/bin"` | Executable lookup for `grim`, `spectacle`, `gnome-screenshot`, `wl-copy`, `xclip`, `gdbus`, `loginctl`. |
+| `CC` | `native/Makefile` | Make Var (`string`) | Optional | `gcc` | Overrides C11 compiler binary. |
+| `PKG_CONFIG` | `native/Makefile` | Make Var (`string`) | Optional | `pkg-config` | Overrides `pkg-config` binary for GTK/GIO/X11 flags. |
+| `DEB_ARCH` | `scripts/build-deb.sh:23` | Build Env (`string`) | Optional | `$(dpkg --print-architecture)` or `amd64` | Overrides Debian package architecture in filename, header, and `DEBIAN/control`. |
+| `GITHUB_REF_NAME` | `scripts/build-deb.sh:7–8`, `.github/workflows/release-deb.yml:62` | CI Env (`string`) | Optional | Unset locally (`build-deb.sh` falls back to `VERSION`) | Provides version/tag string when matching Debian semver regex (`^v?[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z]+)*$`). |
+| `GITHUB_REF` | `.github/workflows/release-deb.yml:61` | CI Env (`string`) | Optional | Set by GitHub Actions | Checked against `refs/tags/v*` in `release-deb.yml` `meta` step. |
+| `GITHUB_OUTPUT` | `.github/workflows/release-deb.yml:66–68` | CI Env (`path`) | Optional | Set by GitHub Actions | Receives `version`, `tag`, and `deb_file` step outputs. |
+| `DEBIAN_FRONTEND` | `.github/workflows/release-deb.yml:40` | CI Env (`string`) | Optional | `noninteractive` (in `release-deb.yml`) | Suppresses interactive `apt-get` prompts inside `debian:bookworm`. |
+| `XDG_CACHE_HOME` | `linux/tests/test_native_elf_and_deb.py:443` | Test Env (`path`) | Optional | `<temp_home>/.cache` during X11 hotkey test | Isolates GTK/fontconfig caches during `Xvfb` `XGrabKey` collision test. |
+| `NO_AT_BRIDGE` | `linux/tests/test_native_elf_and_deb.py:444` | Test Env (`"1"`) | Optional | `"1"` during X11 hotkey test | Suppresses AT-SPI accessibility D-Bus warnings under headless `Xvfb`. |
+| `DISABLE_HMR` | `vite.config.ts:18`, `.env.example:30` | Web Env (`string`) | Optional | `"false"` (HMR enabled) | Disables Vite HMR WebSocket when strictly equal to `'true'`. |
+| `snip_mode` | `$XDG_CONFIG_HOME/snipclip/config.ini` (`[snipclip]`) | INI Key (`enum`) | Optional | `rectangle` | Persists default snip mode across launches. |
+| `delay_seconds` | `$XDG_CONFIG_HOME/snipclip/config.ini` (`[snipclip]`) | INI Key (`int`) | Optional | `0` | Persists capture countdown delay (`0`, `3`, `5`, `10`). |
+| `custom_shortcut` | `$XDG_CONFIG_HOME/snipclip/config.ini` (`[snipclip]`) | INI Key (`string`) | Optional | `Ctrl+Shift+S` | Persists custom capture shortcut (printable ASCII, `< 64` bytes). |
+| `snipclip.printScreenEnabled` | Browser `localStorage` (`SnipStudio.tsx:279,469`) | Web Storage (`"true" \| "false"`) | Optional | `"true"` | Persists whether `PrintScreen` triggers capture in Web Workbench. |
+| `snipclip.customShortcut` | Browser `localStorage` (`SnipStudio.tsx:286,477`) | Web Storage (`string`) | Optional | `"Ctrl+Shift+S"` | Persists recorded/selected custom shortcut in Web Workbench. |
+
+---
+
+## 11. Error Handling, Resilience & Observability
+
+### 11.1 Native Exit Codes, `stderr` Logging & Modal Dialogs (`native/src/main.c`)
+- **Process Exit Codes**: `/usr/bin/snipclip` returns **`1`** on only one path — when `gtk_init_check(&argc, &argv)` fails (`main.c:1599–1605`). All other CLI flags, invalid mode/delay options, missing files, and normal GUI sessions exit **`0`**.
+- **Exact `fprintf(stderr, <fmt>, <args>)` Call Sites (`3` across all of `native/src/`, all in `main.c`)**:
+  1. `main.c:1438`: `"SnipClip Warning: unable to open image '%s': %s\n"` when a CLI image path fails to load (falls back cleanly to the `460×200` launcher).
+  2. `main.c:1600`: `"SnipClip Error: Unable to connect to an active Wayland or X11 display server.\n"` before returning `1`.
+  3. `main.c:1635`: `"SnipClip Warning: shortcut '%s' is reserved for editor actions; using Ctrl+Shift+S.\n"` before falling back to `Ctrl+Shift+S`.
+- **GLib Critical Log Filter (`main.c:1504–1509, 1610–1612`)**: When `gdk_display_get_n_monitors(disp) == 0`, `quiet_monitorless_gdk_log` intercepts `"Gdk"` `G_LOG_LEVEL_CRITICAL` messages containing `"gdk_monitor_get_scale_factor"` and passes all other messages to `g_log_default_handler`.
+- **Modal `GtkMessageDialog` Surface (`6` call sites in `main.c`)**:
+  - `app_show_message_dialog` (`main.c:98–112`, `"%s"` format guard): (1) Wayland interactive window capture failure (`GTK_MESSAGE_WARNING`, `main.c:399`); (2) Full-desktop capture failure (`GTK_MESSAGE_WARNING`, `main.c:440`); (3) File save `GError` (`GTK_MESSAGE_ERROR`, `main.c:743`); (4) File open `GError` (`GTK_MESSAGE_ERROR`, `main.c:795`).
+  - Overwrite confirmation (`main.c:684`, `GTK_MESSAGE_QUESTION`, `GTK_BUTTONS_YES_NO`) when `.png` auto-append targets an existing file.
+  - About & Display Diagnostics (`main.c:959`, `gtk_message_dialog_new_with_markup`, `GTK_MESSAGE_INFO`).
+
+### 11.2 Resilience, Fallback Chains & Diagnostic Probes
+- **X11 Error Traps**: `capture_backend.c` installs `ignore_x11_errors` around `_NET_CLIENT_LIST_STACKING` queries; `global_hotkey.c` installs `x11_grab_err_handler` around `XGrabKey` to count `BadAccess` hotkey collisions (`sc_global_hotkey_x11_conflicts`) without aborting GTK.
+- **Wayland Capture & Portal Fallbacks**: `sc_capture_desktop_pixbuf` walks `sc_wayland_capture_plan()` until a step returns a non-`NULL` `GdkPixbuf`; initial Wayland `SC_MODE_WINDOW` falls back to `sc_capture_desktop_pixbuf` + overlay if `sc_capture_wayland_window_interactive()` returns `NULL`; `global_hotkey.c` frees D-Bus errors silently when `GlobalShortcuts` is unsupported.
+- **INI Config Tolerance**: `sc_config_load()` silently skips malformed lines, unknown keys, invalid delays, non-ASCII shortcuts, and lines `>= 511` chars without `\n`, preserving defaults cleanly.
+- **Web Workbench Honest Fallbacks**: `SnipStudio.tsx` shows `"Copy"` + error status rather than a false `"Copied"` badge when `navigator.clipboard.write` is unavailable or rejects; `DebReleaseSection.tsx` surfaces `copy-fallback-status` when `navigator.clipboard.writeText` rejects; `debDownload.ts` falls back from embedded `debBase64` to same-origin `fetch(release.downloadPath)` with magic-byte validation.
+- **Diagnostics & Telemetry**: `--detect-display` and `--print-ui-metrics` expose machine-readable JSON diagnostics on `stdout`. Zero external metrics, tracing, or crash-reporting endpoints exist.
+
+---
+
+## 12. Build, Tooling, Testing & CI/CD Pipeline
+
+### 12.1 `native/Makefile` & Debian Packaging Rules
+- **Variables (`native/Makefile`)**: `CC ?= gcc`, `PKG_CONFIG ?= pkg-config`, `CFLAGS_BASE := -std=c11 -O2 -Wall -Wextra -Iinclude -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2`, `GTK_CFLAGS := $(shell $(PKG_CONFIG) --cflags gtk+-3.0 gio-2.0 x11)`, `GTK_LIBS := $(shell $(PKG_CONFIG) --libs gtk+-3.0 gio-2.0 x11) -lm`.
+- **Targets**:
+  - `all`: builds `build/snipclip` (links `8` `native/src/*.c` with `$(GTK_LIBS)` and runs `strip build/snipclip`) and `build/test_snipclip_native` (links `test_native.c`, `display_detect.c`, `geometry.c`, `config_store.c` with `-lm` only).
+  - `test`: builds and runs `./build/test_snipclip_native`.
+  - `test-gtk`: compiles `build/test_editor_gtk` (`test_editor_gtk.c`, `editor_canvas.c`, `geometry.c` with `$(GTK_LIBS)`, unstripped) and runs `./build/test_editor_gtk`.
+  - `clean`: `rm -rf build`.
+- **Debian Packaging (`scripts/build-deb.sh`)**:
+  - Stages `/usr/bin/snipclip`, `.desktop`, `.menu`, `.svg`, `9` generated PNG icons, `snipclip.metainfo.xml` (`io.github.ddastoor`, `CC0-1.0` metadata / `MIT` project, categories `Utility`, `Graphics`, `2DGraphics`, `GTK`), `copyright` (Debian copyright-format 1.0, `MIT` 2-paragraph text), `changelog.Debian.gz` (`gzip -9 -n`), `DEBIAN/control`, `DEBIAN/postinst` (`0755`), `DEBIAN/postrm` (`0755`), and `DEBIAN/md5sums` (`16` entries).
+  - Both `postinst` and `postrm` wrap `update-desktop-database`, `gtk-update-icon-cache`, `xdg-desktop-menu`, and `/usr/bin/update-menus` with `</dev/null >/dev/null 2>&1 || true` so PackageKit installers never hang waiting on stdin.
+  - Builds with `dpkg-deb -Zxz --uniform-compression --root-owner-group --build`, writes `public/releases/SHA256SUMS`, and writes `src/data/releaseInfo.json`.
+
+### 12.2 Complete 6-Stage Test Suite Architecture (`scripts/run-tests.sh`)
+
+| Stage | Command | Suite & Scope | Verified Baseline & Conditional Behavior |
+| :--- | :--- | :--- | :--- |
+| **Stage 1** | `make -C native test` | `native/tests/test_native.c` (`7` functions: `test_display_detection_cascade`, `test_window_sizing_math`, `test_launcher_path_normalization`, `test_geometry_and_ruler_math`, `test_hidpi_scale_rect`, `test_wayland_driver_priority_and_json`, `test_config_persistence`) | **`139` static `assert()` statements** (`1` in `make_temp_dir` + `138` in tests; `4` permission checks gated on `geteuid() != 0`; `L126` executes inside JSON byte loop). Exit `0`. |
+| **Stage 2** | `xvfb-run -a -s "-screen 0 1920x1080x24" make -C native test-gtk` | `native/tests/test_editor_gtk.c` (`7` functions: `test_empty_and_state`, `test_pen_highlighter_shapes`, `test_eraser`, `test_pixelate_opaque_and_alpha`, `test_crop`, `test_undo_history_eviction`, `test_ruler_snap`) | **`309` runtime `CHECK()` verifications** (`91` static `CHECK` sites). `run-tests.sh` skips Stage 2 if `xvfb-run` or `test-gtk:` is missing; `test_editor_gtk` exits `0` with `SKIP` if no X11/Wayland display exists. |
+| **Stage 3** | `python3 -m unittest discover -s linux/tests -p "test_*.py" -v` | `linux/tests/test_native_elf_and_deb.py` (`NativeElfAndDebPackageTests`, `10` methods) | **`10` test methods**: ELF64/no-Python, `ldd`/GLIBC (`<= 2.36` asserted when `"2.36"` in `ldd --version`), CLI `--version`/`--help`, 4-env `--detect-display` JSON, `Xvfb` `460×200` `--print-ui-metrics`, `xz` `ar` structure, `t64` `control`, `md5sums`/`postinst`/AppStream/`releaseInfo.json`, canonical `ddastoor/SnipClip` metadata, and `Xvfb` `XGrabKey` collision safety. Auto-runs `build-deb.sh` if artifacts missing; the 2 `Xvfb` tests call `self.skipTest` if `xvfb-run` is absent. |
+| **Stage 4** | `npx --yes tsx --test src/utils/snipEngine.test.ts` | `src/utils/snipEngine.test.ts` (`node:test`) | **`18 / 18` tests**: Display detection, capture/clipboard priority, `normalizeRect`, lasso, ruler, eraser, tag sync, shortcuts, `460×200` window sizing, and 5-way byte/SHA-256 parity across `VERSION`, `snipclip_version.h`, `native/build/snipclip`, `.deb`, and `releaseInfo.json`. |
+| **Stage 5** | `npm run test:ui` (`vitest run`) | `tests/setup.ts` + `tests/web-workbench.test.tsx` (`5` `describe` blocks) | **`18 / 18` tests** in `jsdom` with Canvas 2D / pointer-capture polyfills and strict zero-`console.error` assertion (`setup.ts` fails any test calling `console.error`). `run-tests.sh` skips Stage 5 only if `package.json` lacks `test:ui`. |
+| **Stage 6** | `npm run lint` (+ `npm run build` in CI) | `tsc --noEmit` (`tsconfig.json` `include: ["src"]`) + `vite build` | `0` TypeScript errors across `src/`; `vite build` outputs bundled SPA + `dist/releases/*`. |
+
+### 12.3 GitHub Actions CI/CD Workflows (`.github/workflows/`)
+
+1. **`.github/workflows/ci.yml` (`Continuous Integration Test Suite`)**:
+   - **Triggers**: `push` on `branches: [main, master]` and all `pull_request` events.
+   - **Job `test-and-package`** (`runs-on: ubuntu-latest`, default `GITHUB_TOKEN` permissions, zero explicit `secrets.*`):
+     1. `actions/checkout@v4`.
+     2. `apt-get install -y --no-install-recommends build-essential pkg-config libgtk-3-dev libx11-dev dpkg-dev binutils xvfb xauth`.
+     3. `actions/setup-node@v4` (`node-version: "22"`).
+     4. Install npm dependencies (`npm ci` if `package-lock.json` exists, else `npm install --no-package-lock --no-audit --no-fund`).
+     5. `bash ./scripts/build-deb.sh`.
+     6. `bash ./scripts/run-tests.sh` (all 6 stages execute actively because `xvfb`, `xauth`, and Node 22 are installed).
+     7. `npm run build` (verifies production Vite bundle after tests pass).
+
+2. **`.github/workflows/release-deb.yml` (`Build and Release Debian (.deb) Package`)**:
+   - **Triggers**: `push` on `branches: [main, master]` filtered to `paths: ["VERSION", "native/**", "packaging/**", "scripts/build-deb.sh", "scripts/generate_icons.py", ".github/workflows/release-deb.yml"]`, `push` on `tags: ["v*.*.*"]`, and `workflow_dispatch` (`release_version` string input, `required: true`, `default: "2.1.0"`).
+   - **Permissions**: `contents: write` (uses implicit `GITHUB_TOKEN`, zero explicit `secrets.*`).
+   - **Job `build-deb-release`** (`runs-on: ubuntu-latest`, `container: { image: debian:bookworm }`):
+     1. `DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends build-essential pkg-config libgtk-3-dev libx11-dev python3 dpkg-dev binutils ca-certificates git`.
+     2. `actions/checkout@v4`.
+     3. `id: meta` step resolves version (`inputs.release_version` -> tag `GITHUB_REF_NAME` -> `VERSION`), strips leading `v`, queries `dpkg --print-architecture`, and exports `version`, `tag`, `deb_file` to `$GITHUB_OUTPUT`.
+     4. `chmod +x scripts/build-deb.sh && ./scripts/build-deb.sh "${{ steps.meta.outputs.version }}"`.
+     5. Verification gate: `make -C native test`, `python3 -m unittest discover -s linux/tests -p "test_*.py" -v` (enforces `<= GLIBC_2.36` on Bookworm; skips the 2 `xvfb-run` tests because `xvfb` is not installed in the release container), `dpkg-deb --info`, and `dpkg-deb --contents`.
+     6. `actions/upload-artifact@v4` uploads `public/releases/${{ steps.meta.outputs.deb_file }}` and `public/releases/SHA256SUMS`.
+     7. `softprops/action-gh-release@v2` publishes `.deb` + `SHA256SUMS` to GitHub Releases (`target_commitish: ${{ github.sha }}`, `generate_release_notes: true`) without committing rebuilt Bookworm artifacts back to `main`.
+
+### 12.4 Clean Local Bootstrap & Run Commands
 
 ```bash
-# 1. Clone the repository and enter the workspace (scripts/* are already 100755 executable)
-git clone https://github.com/ddastoor/SnipClip.git
-cd SnipClip
-
-# 2. Install native C11 / GTK 3 / X11 compiler, packaging, and headless Xvfb test packages
+git clone https://github.com/ddastoor/SnipClip.git && cd SnipClip
 sudo apt-get update && sudo apt-get install -y \
   build-essential pkg-config libgtk-3-dev libx11-dev \
   dpkg-dev binutils python3 xvfb xauth
-
-# 3. Install optional runtime capture/clipboard helpers recommended for live desktop use
 sudo apt-get install -y xdg-desktop-portal wl-clipboard xclip grim
-
-# 4. Install Node.js 22+ dependencies for the Web Workbench & Vitest UI suite
 npm install --no-package-lock
-
-# 5. Compile the native GTK 3 binary, run C unit tests, and rebuild the local .deb + releaseInfo.json
 npm run build:deb
-
-# 6. Run the full 6-stage verification suite (C + Xvfb GTK canvas + Python ELF/.deb + TS + Vitest UI + tsc)
 npm test
-
-# 7. Verify production static Web Workbench bundle
 npm run build
 ```
+- Native GUI launch: `./native/build/snipclip`, `./native/build/snipclip --background`, or `./native/build/snipclip --detect-display`.
+- Web Workbench dev server: `npm run dev` (serves `http://localhost:3000`; pass `--host=127.0.0.1` on untrusted shared networks).
 
-**Running Locally**:
-- **Launch Native GTK 3 App on your local X11/Wayland desktop**:
-  ```bash
-  ./native/build/snipclip
-  # Or start resident in the background listening for PrintScreen / Ctrl+Shift+S:
-  ./native/build/snipclip --background
-  # Or inspect live display auto-detection JSON on your machine:
-  ./native/build/snipclip --detect-display
-  # Or install the built .deb system-wide:
-  sudo apt install ./public/releases/snipclip_2.1.0_amd64.deb
-  ```
-- **Launch Interactive Web Workbench Dev Server**:
-  ```bash
-  npm run dev
-  # Open http://localhost:3000 in your browser
-  ```
+---
 
-### 10.2 Cloud-IDE-to-Local Environment Deltas
+## 13. Known Constraints, Quirk Behaviors & Technical Debt
 
-| Area | Repository / Cloud CI Behavior | Local Machine Behavior & Notes |
-| :--- | :--- | :--- |
-| **Shell Script Permissions (`scripts/*`)** | Tracked in Git with mode `100755` and invoked via `bash ./scripts/...` in `package.json`. | `npm test`, `npm run build:deb`, and `./scripts/run-tests.sh` work immediately after `git clone`. |
-| **Vite Dev/Preview Bind Host (`0.0.0.0:3000`)** | `vite.config.ts` and `package.json` set `host: '0.0.0.0'`, `port: 3000`, `allowedHosts: true`, and `DISABLE_HMR` toggle. | Works at `http://localhost:3000`; pass `--host=127.0.0.1` on untrusted shared networks. |
-| **Prebuilt `.deb` `GLIBC` ABI (`2.38` vs `2.36`)** | Local `glibc 2.39` builds emit `GLIBC_2.38` symbols in `public/releases/snipclip_2.1.0_amd64.deb` (`59,992` B). | Runs directly on Ubuntu 24.04+ / Debian 13+ / Zorin / Mint 22. For Debian 12 / Ubuntu 22.04 (`GLIBC <= 2.36`), rebuild locally or inside `debian:bookworm` (`release-deb.yml`). |
-| **Gitignored Build Artifacts & `.env*`** | `native/build/`, `dist/`, `node_modules/`, `__pycache__/`, and `.env*` (`!.env.example`) are gitignored. | Regenerated deterministically via `npm install --no-package-lock`, `npm run build:deb`, and `npm run build`. |
-
-### 10.3 Exact Verification Baseline (6-Stage Suite + Production Build)
-
-Every verification suite in the repository passes with zero warnings or errors:
-
-1. **Stage 1 — Native C11 Headless Unit Suite (`make -C native test`)**:
-   - **Exit Code**: `0` (`0` compiler warnings under `-std=c11 -O2 -Wall -Wextra -U_FORTIFY_SOURCE -D_FORTIFY_SOURCE=2`, linked with `-lm` only).
-   - **Result**: `PASS: All native C SnipClip unit tests succeeded (v2.1.0).` (`7` test functions, **`139 / 139` `assert()` statements passed**).
-2. **Stage 2 — Headless GTK 3 / Cairo Canvas Suite (`xvfb-run -a -s "-screen 0 1920x1080x24" make -C native test-gtk`)**:
-   - **Exit Code**: `0` (`7` test functions, **`309 / 309` checks passed** across all 10 `ScToolKind` tools, opaque & ARGB alpha-preserving freeform `Pixelate`, eraser hit-testing, `SC_MAX_HISTORY=40` undo/redo eviction, ruler edge snap, and crop flattening).
-3. **Stage 3 — Compiled ELF64, `Xvfb`, `XGrabKey` & Multi-Distro `.deb` Suite (`python3 -m unittest discover -s linux/tests -p "test_*.py" -v`)**:
-   - **Exit Code**: `0` (**`10 / 10` tests `OK`**), verifying ELF64 headers, `ldd`/`GLIBC`, CLI flags, Wayland/X11 socket detection, live `Xvfb` `460×200` UI metrics (`launcher_min_w <= 460`, `editor_min_w <= 600`), `xz` compression, `t64 | pre-t64` `Depends`, `md5sums`, `</dev/null` maintainer scripts, canonical `ddastoor/SnipClip` metadata, and X11 `XGrabKey` `BadAccess` collision resilience.
-4. **Stage 4 — TypeScript Engine & 5-Way Parity Suite (`npx --yes tsx --test src/utils/snipEngine.test.ts`)**:
-   - **Exit Code**: `0` (**`18 / 18` tests passed**), verifying geometry (`normalizeRect` boundary clamp), Wayland/X11 capture & clipboard priority parity, shortcut recorder, `460×200` window math, and byte-for-byte SHA-256 parity across `VERSION`, `snipclip_version.h`, `native/build/snipclip`, `public/releases/snipclip_2.1.0_amd64.deb`, and `src/data/releaseInfo.json`.
-5. **Stage 5 — Web Workbench Vitest + Testing Library UI Suite (`npm run test:ui`)**:
-   - **Exit Code**: `0` (**`18 / 18` tests passed**, `0` `console.error` calls), exercising all 9 core `data-testid` hooks, `400%` zoom + `Ctrl+Wheel`, wheel-over-ruler `±5°` rotation, PNG/JPEG export toggle, honest clipboard fallback states, verbatim `?raw` `release-deb.yml` preview, 16-file `.deb` tree, and outbound GitHub Releases links.
-6. **Stage 6 — TypeScript Static Typecheck (`npm run lint`) & Production Web Build (`npm run build`)**:
-   - `npm run lint` (`tsc --noEmit`): **Exit Code `0`** (`0` errors).
-   - `npm run build` (`vite build`): **Exit Code `0`** (`0` errors, outputting bundled `dist/` with embedded `releaseInfo.json` and copied `dist/releases/snipclip_2.1.0_amd64.deb`).
+- **Active In-Code Comment Markers**: **None observed in source tree** (zero `FIXME`, `HACK`, `XXX`, `BUG`, `WARN`, `DEPRECATED`, or pending task markers across all 56 tracked files).
+- **Hardcoded Limits & Geometry Thresholds**:
+  - X11 window enumeration: `SC_MAX_WINDOWS = 128`, X11 property read capped at `1024` `XA_WINDOW` entries (`capture_backend.c:435`), windows smaller than `24×24` px ignored (`capture_backend.c:474`), `_NET_WM_NAME` capped at `128` longs (`capture_backend.c:387`), overlay badge title truncated at `44` chars (`overlay.c:399`).
+  - Selection minimums: `6×6` logical px rectangle (`overlay.c:337`), `8×8` physical px X11 window (`overlay.c:228`) and freeform bbox (`geometry.c:114` / `snipEngine.ts:290`); Web Workbench requires `12×12` px for rectangle capture (`SnipStudio.tsx:1051`) and crop (`SnipStudio.tsx:1240`).
+  - History & Config buffers: `SC_MAX_HISTORY = 40` deep-copied snapshots in C (`editor_canvas.h:10`) vs `30` in Web (`SnipStudio.tsx:418`); `SC_CONFIG_LINE_MAX = 512`, `SC_CONFIG_SHORTCUT_MAX = 64`, `config_path[4096]`, `initial_image[1024]`, `PATH` scratch `4096`.
+- **Platform, Implementation & Documentation Quirks**:
+  1. **Local `GLIBC_2.38` vs. Release `GLIBC_2.36` `.deb`**: The tracked `public/releases/snipclip_2.1.0_amd64.deb` was built on `GLIBC 2.39` and references `GLIBC_2.38`; Debian 12 / Ubuntu 22.04 compatibility (`<= GLIBC_2.36`) is guaranteed only when built inside `debian:bookworm` via `.github/workflows/release-deb.yml`.
+  2. **Non-Reproducible Build Timestamps**: Every run of `scripts/build-deb.sh` embeds current `RELEASE_DATE_YMD`, `BUILD_DATE_RFC`, and `BUILT_AT_ISO` into `metainfo.xml`, `changelog.Debian.gz`, `.deb`, `SHA256SUMS`, and `releaseInfo.json`, dirtying tracked release artifacts on rebuild.
+  3. **Bound-Without-`listen()` Wayland Socket Test Constraint**: `test_native_elf_and_deb.py:240–242` creates `AF_UNIX` `wayland-0` via `bind()` without `listen()`, requiring `display_detect.c` to check sockets solely via `stat()` + `S_ISSOCK()` without `connect()`.
+  4. **`G_DBUS_SIGNAL_FLAGS_NO_MATCH_RULE` vs `G_DBUS_SIGNAL_FLAGS_NONE`**: `capture_backend.c:124,169` subscribes without D-Bus `AddMatch` (relying on unicast `Response` signals from `xdg-desktop-portal`), whereas `global_hotkey.c` uses `G_DBUS_SIGNAL_FLAGS_NONE`.
+  5. **Process-Wide `SIGPIPE` & Clipboard Return Value**: `pipe_png_to_daemon()` (`capture_backend.c:506`) sets `signal(SIGPIPE, SIG_IGN)` globally on first clipboard copy, and `sc_copy_pixbuf_to_clipboard()` always returns `true` once PNG encoding succeeds even if `wl-copy`/`xclip` spawn or write fails.
+  6. **Headless `"offscreen-cairo-surface"` Label & Live-`PATH` Reconciliation**: `"offscreen-cairo-surface"` (`display_detect.c:324`) is purely a telemetry label (`capture_backend.c` calls `capture_gdk_root_window()`); `sc_reconcile_with_gdk_backend_name()` reads live `PATH` via `os_has_binary_cb`.
+  7. **Web vs. Native Parity Nuances**: Web capture overlay allows selecting `SIMULATED_WINDOWS` even when `protocol === 'wayland'`; `SnipStudio.tsx:1301` passes a `1280×820` simulated workarea; Web `validateRecordedShortcut()` permits recording `Ctrl+C`/`Ctrl+S` (preempting Copy/Save); Web `npm run lint` (`tsc --noEmit`) excludes `tests/`; standalone execution of `snipEngine.test.ts` Test 18 requires `native/build/snipclip` to be compiled first.
+  8. **Minor Non-Code Documentation Drift**: `.env.example` lines 15–18 contain a stale note claiming `.gitignore` does not ignore `.env.*` (it already does at `.gitignore:17–19`) and line 26 cites `vite.config.ts:17` instead of `18`; `README.md` line 28 omits the 6-path filter on `release-deb.yml` and line 34 omits Stages 2 and 5 from its `run-tests.sh` comment; `todo.md` lines `18, 20, 26, 120, 163–164` retain historical references to deleted agent config files and line `229` attributes full 5-way byte/base64 verification to `test_native_elf_and_deb.py:393–399` (which checks `version`, `debFilename`, and `sha256` against `.deb` while `snipEngine.test.ts` performs the full 5-way check).
