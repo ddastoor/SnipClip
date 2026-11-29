@@ -569,3 +569,34 @@ bool sc_copy_pixbuf_to_clipboard(GdkPixbuf *pixbuf, const ScDisplaySession *sess
     g_free(png_buf);
     return true;
 }
+
+bool sc_copy_text_to_clipboard(const char *text, const ScDisplaySession *session) {
+    if (!text) return false;
+
+    GtkClipboard *clip = gtk_clipboard_get(GDK_SELECTION_CLIPBOARD);
+    if (clip) {
+        gtk_clipboard_set_text(clip, text, -1);
+        gtk_clipboard_store(clip);
+    }
+
+    gsize text_len = strlen(text);
+    if (text_len > 0) {
+        if (session && session->protocol == SC_PROTO_WAYLAND) {
+            gchar *wl = g_find_program_in_path("wl-copy");
+            if (wl) {
+                g_free(wl);
+                gchar *argv[] = { "wl-copy", "--type", "text/plain;charset=utf-8", NULL };
+                pipe_png_to_daemon(argv, text, text_len);
+            }
+        } else if (!session || session->protocol == SC_PROTO_X11) {
+            gchar *xc = g_find_program_in_path("xclip");
+            if (xc) {
+                g_free(xc);
+                gchar *argv[] = { "xclip", "-selection", "clipboard", "-i", NULL };
+                pipe_png_to_daemon(argv, text, text_len);
+            }
+        }
+    }
+
+    return true;
+}

@@ -1,38 +1,60 @@
 #define _POSIX_C_SOURCE 200809L
 
 #include <gdk/gdkkeysyms.h>
+#include <glib/gstdio.h>
 #include <gtk/gtk.h>
 #include <math.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/types.h>
+#include <sys/wait.h>
+#include <unistd.h>
 
+#include "autostart.h"
 #include "capture_backend.h"
 #include "config_store.h"
 #include "display_detect.h"
 #include "editor_canvas.h"
 #include "geometry.h"
 #include "global_hotkey.h"
+#include "ocr_redact.h"
 #include "overlay.h"
+#include "pin_window.h"
+#include "recorder.h"
 #include "snipclip_version.h"
+#include "tray_sni.h"
 
 typedef struct {
     GtkWidget *window;
     GtkWidget *new_btn;
+    GtkWidget *snip_mode_btn;
+    GtkWidget *record_mode_btn;
     GtkWidget *mode_combo;
     GtkWidget *delay_combo;
+    GtkWidget *record_format_combo;
+    GtkWidget *record_stop_btn;
+    GtkWidget *record_timer_lbl;
     GtkWidget *editor_actions_box;
     GtkWidget *open_btn;
     GtkWidget *menu_btn;
     GtkWidget *menu_popover;
     GtkWidget *shortcut_btn;
     GtkWidget *clear_snip_btn;
+    GtkWidget *autostart_check;
     GtkWidget *annot_scroll;
-    GtkWidget *tool_btns[10];
+    GtkWidget *tool_btns[SC_TOOL_COUNT];
     GtkWidget *ruler_toggle;
     GtkWidget *color_btn;
     GtkWidget *width_scale;
+    GtkWidget *text_actions_btn;
+    GtkWidget *text_actions_popover;
+    GtkWidget *scan_qr_btn;
+    GtkWidget *beautify_btn;
+    GtkWidget *beautify_style_combo;
+    GtkWidget *pin_btn;
     GtkWidget *undo_btn;
     GtkWidget *redo_btn;
     GtkWidget *crop_banner;
@@ -53,6 +75,15 @@ typedef struct {
     bool window_was_visible;
     bool background_mode;
 
+    bool record_mode;
+    bool recording_active;
+    ScRecordFormat record_fmt;
+    GPid record_pid;
+    guint record_watch_id;
+    guint record_timer_id;
+    int record_elapsed_sec;
+    char record_tmp_path[512];
+
     guint custom_keyval;
     GdkModifierType custom_mods;
     char custom_shortcut_label[64];
@@ -64,6 +95,8 @@ typedef struct {
     bool have_config_path;
 
     ScGlobalHotkey *hotkey;
+    ScTraySni *tray_sni;
+    GList *pinned_windows;
 } ScApp;
 
 static const char *APP_CSS =
@@ -80,6 +113,9 @@ static const char *APP_CSS =
     "button.sc-tool-btn { min-width: 0; min-height: 0; background-image: none; background-color: #ffffff; color: #0f172a; border: 1px solid #cbd5e1; border-radius: 6px; padding: 3px 5px; margin: 0; font-weight: 600; font-size: 11.5px; }"
     "button.sc-tool-btn:hover { background-color: #f1f5f9; }"
     "button.sc-tool-active { background-image: none; background-color: #dbeafe; color: #1d4ed8; border-color: #2563eb; }"
+    "button.sc-mode-pill { min-width: 0; min-height: 0; background-image: none; background-color: #ffffff; color: #0f172a; border: 1px solid #cbd5e1; border-radius: 5px; padding: 2px 4px; margin: 0; font-weight: 600; font-size: 10.5px; }"
+    "button.sc-mode-pill.sc-tool-active { background-image: none; background-color: #dbeafe; color: #1d4ed8; border-color: #2563eb; }"
+    "button.sc-stop-btn { min-width: 0; min-height: 0; background-image: none; background-color: #dc2626; color: #ffffff; border: 1px solid #b91c1c; border-radius: 6px; padding: 3px 6px; margin: 0; font-weight: 700; font-size: 11px; }"
     "button.sc-menu-item { min-width: 0; min-height: 0; background-image: none; background-color: transparent; color: #0f172a; border: none; border-radius: 5px; padding: 6px 10px; font-weight: 500; font-size: 12px; }"
     "button.sc-menu-item:hover { background-color: #f1f5f9; }"
     "button.sc-menu-item:disabled { color: #94a3b8; }"
@@ -147,7 +183,7 @@ static void query_monitor_workarea(GtkWidget *win, int *out_w, int *out_h) {
 static void app_sync_tool_buttons(ScApp *app) {
     if (!app || !app->editor) return;
     ScToolKind active = sc_editor_get_tool(app->editor);
-    for (int i = 0; i < 10; ++i) {
+    for (int i = 0; i < SC_TOOL_COUNT; ++i) {
         if (!app->tool_btns[i]) continue;
         GtkStyleContext *sc = gtk_widget_get_style_context(app->tool_btns[i]);
         if ((int)active == i) {
@@ -158,12 +194,48 @@ static void app_sync_tool_buttons(ScApp *app) {
     }
 }
 
+static void app_sync_record_controls(ScApp *app) {
+    if (!app) return;
+    bool rec = app->record_mode;
+    bool active = app->recording_active;
+
+    if (app->snip_mode_btn) {
+        GtkStyleContext *sc = gtk_widget_get_style_context(app->snip_mode_btn);
+        if (!rec) gtk_style_context_add_class(sc, "sc-tool-active");
+        else gtk_style_context_remove_class(sc, "sc-tool-active");
+    }
+    if (app->record_mode_btn) {
+        GtkStyleContext *sc = gtk_widget_get_style_context(app->record_mode_btn);
+        if (rec) gtk_style_context_add_class(sc, "sc-tool-active");
+        else gtk_style_context_remove_class(sc, "sc-tool-active");
+    }
+    if (app->delay_combo) {
+        gtk_widget_set_visible(app->delay_combo, !rec);
+    }
+    if (app->record_format_combo) {
+        gtk_widget_set_visible(app->record_format_combo, rec);
+    }
+    if (app->new_btn && app->countdown_timer_id == 0) {
+        gtk_button_set_label(GTK_BUTTON(app->new_btn), rec ? "● Rec" : "+ New");
+        gtk_widget_set_sensitive(app->new_btn, !active);
+    }
+    if (app->record_stop_btn) {
+        gtk_widget_set_visible(app->record_stop_btn, active);
+    }
+    if (app->record_timer_lbl) {
+        gtk_widget_set_visible(app->record_timer_lbl, active);
+    }
+}
+
 static void app_sync_window_mode(ScApp *app, bool resize_to_fit) {
     if (!app || !app->editor || !app->window) return;
     bool has_img = sc_editor_has_image(app->editor);
 
     if (app->editor_actions_box) {
         gtk_widget_set_visible(app->editor_actions_box, has_img);
+    }
+    if (app->open_btn) {
+        gtk_widget_set_visible(app->open_btn, !has_img);
     }
     if (app->annot_scroll) {
         gtk_widget_set_visible(app->annot_scroll, has_img);
@@ -269,7 +341,7 @@ static bool is_reserved_editor_chord(guint keyval, GdkModifierType mods) {
     GdkModifierType m = mods & gtk_accelerator_get_default_mod_mask();
     if (m == GDK_CONTROL_MASK) {
         return kv == GDK_KEY_z || kv == GDK_KEY_y || kv == GDK_KEY_c || kv == GDK_KEY_s ||
-               kv == GDK_KEY_n || kv == GDK_KEY_o;
+               kv == GDK_KEY_n || kv == GDK_KEY_o || kv == GDK_KEY_p;
     }
     if (m == (GDK_CONTROL_MASK | GDK_SHIFT_MASK)) {
         return kv == GDK_KEY_z;
@@ -484,10 +556,597 @@ static void begin_capture_sequence(ScApp *app) {
     app->grab_timer_id = g_timeout_add(was_visible ? 200 : 40, perform_delayed_desktop_grab, app);
 }
 
+static void on_overlay_color_copied(const char *hex_color, void *user_data) {
+    ScApp *app = (ScApp *)user_data;
+    if (!app || !hex_color) return;
+    char msg[64];
+    snprintf(msg, sizeof(msg), "Copied pixel color %s to clipboard.", hex_color);
+    app_set_status_message(app, msg);
+}
+
+static void on_pin_closed(ScPinWindow *pin, void *user_data) {
+    ScApp *app = (ScApp *)user_data;
+    if (!app) return;
+    app->pinned_windows = g_list_remove(app->pinned_windows, pin);
+}
+
+static void action_pin_snip(ScApp *app) {
+    if (!app || !sc_editor_has_image(app->editor)) return;
+    GdkPixbuf *flat = sc_editor_render_pixbuf(app->editor);
+    if (!flat) return;
+    ScPinWindow *pin = sc_pin_window_new(flat, &app->session, on_pin_closed, app);
+    g_object_unref(flat);
+    if (pin) {
+        app->pinned_windows = g_list_prepend(app->pinned_windows, pin);
+        app_set_status_message(app, "Pinned snip always-on-top (Esc to close, Scroll to zoom).");
+    }
+}
+
+static char *write_unframed_temp_png(ScApp *app) {
+    GdkPixbuf *unframed = sc_editor_render_unframed_pixbuf(app->editor);
+    if (!unframed) return NULL;
+    gchar *tmp_path = NULL;
+    gint fd = g_file_open_tmp("snipclip_scan_XXXXXX.png", &tmp_path, NULL);
+    if (fd < 0 || !tmp_path) {
+        g_free(tmp_path);
+        g_object_unref(unframed);
+        return NULL;
+    }
+    close(fd);
+    gboolean ok = gdk_pixbuf_save(unframed, tmp_path, "png", NULL, NULL);
+    g_object_unref(unframed);
+    if (!ok) {
+        g_unlink(tmp_path);
+        g_free(tmp_path);
+        return NULL;
+    }
+    return tmp_path;
+}
+
+static size_t run_tesseract_tsv(ScApp *app, ScOcrWord *out_words, size_t max_words, bool *out_missing) {
+    if (out_missing) *out_missing = false;
+    if (!sc_has_binary_in_path("tesseract", NULL)) {
+        if (out_missing) *out_missing = true;
+        return 0;
+    }
+    char *tmp_path = write_unframed_temp_png(app);
+    if (!tmp_path) return 0;
+
+    gchar *argv[] = { "tesseract", tmp_path, "stdout", "--psm", "6", "tsv", NULL };
+    gchar *stdout_str = NULL;
+    gint exit_status = -1;
+    gboolean spawned = g_spawn_sync(
+        NULL,
+        argv,
+        NULL,
+        G_SPAWN_SEARCH_PATH | G_SPAWN_STDERR_TO_DEV_NULL,
+        NULL,
+        NULL,
+        &stdout_str,
+        NULL,
+        &exit_status,
+        NULL
+    );
+    g_unlink(tmp_path);
+    g_free(tmp_path);
+
+    size_t n = 0;
+    if (spawned && exit_status == 0 && stdout_str) {
+        n = sc_ocr_parse_tsv(stdout_str, out_words, max_words);
+    }
+    g_free(stdout_str);
+    return n;
+}
+
+static void on_ocr_copy_all_clicked(GtkButton *btn, gpointer user_data) {
+    (void)btn;
+    ScApp *app = (ScApp *)user_data;
+    if (app->text_actions_popover) {
+        gtk_popover_popdown(GTK_POPOVER(app->text_actions_popover));
+    }
+    if (!sc_editor_has_image(app->editor)) return;
+
+    ScOcrWord *words = (ScOcrWord *)calloc(512, sizeof(ScOcrWord));
+    if (!words) return;
+    bool missing = false;
+    size_t n = run_tesseract_tsv(app, words, 512, &missing);
+    if (missing) {
+        free(words);
+        app_set_status_message(app, "Install tesseract-ocr to enable OCR text extraction.");
+        app_show_message_dialog(
+            app,
+            GTK_MESSAGE_INFO,
+            "Offline OCR helper not installed.",
+            "Install the optional 'tesseract-ocr' package to extract or auto-redact text."
+        );
+        return;
+    }
+    if (n == 0) {
+        free(words);
+        app_set_status_message(app, "No recognizable text found in snip.");
+        return;
+    }
+
+    char *joined = (char *)malloc(32768);
+    if (joined) {
+        size_t len = sc_ocr_join_text(words, n, joined, 32768);
+        if (len > 0) {
+            sc_copy_text_to_clipboard(joined, &app->session);
+            char msg[96];
+            snprintf(msg, sizeof(msg), "Copied %zu recognized OCR word(s) to clipboard.", n);
+            app_set_status_message(app, msg);
+        }
+        free(joined);
+    }
+    free(words);
+}
+
+static void on_ocr_auto_redact_clicked(GtkButton *btn, gpointer user_data) {
+    (void)btn;
+    ScApp *app = (ScApp *)user_data;
+    if (app->text_actions_popover) {
+        gtk_popover_popdown(GTK_POPOVER(app->text_actions_popover));
+    }
+    if (!sc_editor_has_image(app->editor)) return;
+
+    ScOcrWord *words = (ScOcrWord *)calloc(512, sizeof(ScOcrWord));
+    if (!words) return;
+    bool missing = false;
+    size_t n = run_tesseract_tsv(app, words, 512, &missing);
+    if (missing) {
+        free(words);
+        app_set_status_message(app, "Install tesseract-ocr to enable sensitive text auto-redact.");
+        app_show_message_dialog(
+            app,
+            GTK_MESSAGE_INFO,
+            "Offline OCR helper not installed.",
+            "Install the optional 'tesseract-ocr' package to auto-redact sensitive text."
+        );
+        return;
+    }
+
+    int iw = 0, ih = 0;
+    sc_editor_get_dimensions(app->editor, &iw, &ih);
+    ScOcrSensitiveMatch *matches = (ScOcrSensitiveMatch *)calloc(128, sizeof(ScOcrSensitiveMatch));
+    if (matches) {
+        size_t mcount = sc_ocr_find_sensitive_matches(words, n, iw, ih, matches, 128);
+        if (mcount > 0) {
+            ScRect rects[128];
+            for (size_t i = 0; i < mcount; ++i) {
+                rects[i] = matches[i].bounds;
+            }
+            sc_editor_add_redact_rects(app->editor, rects, mcount);
+            char msg[96];
+            snprintf(msg, sizeof(msg), "Auto-redacted %zu sensitive item(s).", mcount);
+            app_set_status_message(app, msg);
+        } else {
+            app_set_status_message(app, "No sensitive text patterns detected.");
+        }
+        free(matches);
+    }
+    free(words);
+}
+
+static void on_scan_qr_clicked(GtkButton *btn, gpointer user_data) {
+    (void)btn;
+    ScApp *app = (ScApp *)user_data;
+    if (!sc_editor_has_image(app->editor)) return;
+
+    if (!sc_has_binary_in_path("zbarimg", NULL)) {
+        app_set_status_message(app, "Install zbar-tools to enable QR code scanning.");
+        app_show_message_dialog(
+            app,
+            GTK_MESSAGE_INFO,
+            "QR scanner helper not installed.",
+            "Install the optional 'zbar-tools' package to scan QR codes in snips."
+        );
+        return;
+    }
+
+    char *tmp_path = write_unframed_temp_png(app);
+    if (!tmp_path) return;
+
+    gchar *argv[] = { "zbarimg", "--quiet", "--raw", tmp_path, NULL };
+    gchar *stdout_str = NULL;
+    gint exit_status = -1;
+    gboolean spawned = g_spawn_sync(
+        NULL,
+        argv,
+        NULL,
+        G_SPAWN_SEARCH_PATH | G_SPAWN_STDERR_TO_DEV_NULL,
+        NULL,
+        NULL,
+        &stdout_str,
+        NULL,
+        &exit_status,
+        NULL
+    );
+    g_unlink(tmp_path);
+    g_free(tmp_path);
+
+    char payload[2048] = "";
+    bool is_url = false;
+    bool ok = spawned && exit_status == 0 && stdout_str &&
+              sc_qr_parse_raw_output(stdout_str, payload, sizeof(payload), &is_url);
+    g_free(stdout_str);
+
+    if (!ok) {
+        app_set_status_message(app, "No QR code detected in snip.");
+        app_show_message_dialog(app, GTK_MESSAGE_INFO, "No QR code detected.", "Try cropping closer to the QR code and scan again.");
+        return;
+    }
+
+    GtkWidget *dlg = gtk_dialog_new_with_buttons(
+        is_url ? "QR Code Detected (URL)" : "QR Code Detected",
+        GTK_WINDOW(app->window),
+        GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT,
+        "_Close",
+        GTK_RESPONSE_CLOSE,
+        "Copy to Clipboard",
+        GTK_RESPONSE_ACCEPT,
+        NULL
+    );
+    gtk_window_set_default_size(GTK_WINDOW(dlg), 400, 140);
+    GtkWidget *content = gtk_dialog_get_content_area(GTK_DIALOG(dlg));
+    gtk_container_set_border_width(GTK_CONTAINER(content), 14);
+    GtkWidget *lbl = gtk_label_new(payload);
+    gtk_label_set_selectable(GTK_LABEL(lbl), TRUE);
+    gtk_label_set_line_wrap(GTK_LABEL(lbl), TRUE);
+    gtk_label_set_xalign(GTK_LABEL(lbl), 0.0f);
+    gtk_box_pack_start(GTK_BOX(content), lbl, TRUE, TRUE, 4);
+    gtk_widget_show_all(content);
+
+    if (gtk_dialog_run(GTK_DIALOG(dlg)) == GTK_RESPONSE_ACCEPT) {
+        sc_copy_text_to_clipboard(payload, &app->session);
+        app_set_status_message(app, "Copied decoded QR payload to clipboard.");
+    }
+    gtk_widget_destroy(dlg);
+}
+
+static void on_beautify_toggled(GtkToggleButton *btn, gpointer user_data) {
+    ScApp *app = (ScApp *)user_data;
+    ScBeautifyConfig cfg;
+    sc_editor_get_beautify(app->editor, &cfg);
+    cfg.enabled = gtk_toggle_button_get_active(btn);
+    sc_editor_set_beautify(app->editor, &cfg);
+    if (app->beautify_style_combo) {
+        gtk_widget_set_sensitive(app->beautify_style_combo, cfg.enabled);
+    }
+    app_set_status_message(app, cfg.enabled ? "Beautify frame enabled." : "Beautify frame disabled.");
+}
+
+static void on_beautify_style_changed(GtkComboBox *combo, gpointer user_data) {
+    ScApp *app = (ScApp *)user_data;
+    const gchar *id = gtk_combo_box_get_active_id(combo);
+    if (!id) return;
+    ScBeautifyConfig cfg;
+    sc_editor_get_beautify(app->editor, &cfg);
+    if (strcmp(id, "sunset") == 0) cfg.style = SC_BEAUTIFY_SUNSET;
+    else if (strcmp(id, "slate") == 0) cfg.style = SC_BEAUTIFY_SLATE;
+    else if (strcmp(id, "mint") == 0) cfg.style = SC_BEAUTIFY_MINT;
+    else cfg.style = SC_BEAUTIFY_OCEAN;
+    sc_editor_set_beautify(app->editor, &cfg);
+}
+
+static void on_pin_clicked(GtkButton *btn, gpointer user_data) {
+    (void)btn;
+    action_pin_snip((ScApp *)user_data);
+}
+
+static void on_autostart_toggled(GtkToggleButton *btn, gpointer user_data) {
+    ScApp *app = (ScApp *)user_data;
+    bool want = gtk_toggle_button_get_active(btn);
+    char path[4096];
+    if (sc_autostart_default_path(path, sizeof(path)) && sc_autostart_set_enabled(path, want)) {
+        app_set_status_message(app, want ? "Autostart enabled (snipclip --background)." : "Autostart disabled.");
+    } else {
+        app_set_status_message(app, "Unable to update autostart entry.");
+    }
+}
+
+static void update_record_timer_label(ScApp *app) {
+    if (!app || !app->record_timer_lbl) return;
+    int mins = app->record_elapsed_sec / 60;
+    int secs = app->record_elapsed_sec % 60;
+    char buf[32];
+    snprintf(buf, sizeof(buf), "%02d:%02d", mins, secs);
+    gtk_label_set_text(GTK_LABEL(app->record_timer_lbl), buf);
+}
+
+static gboolean on_record_timer_tick(gpointer user_data) {
+    ScApp *app = (ScApp *)user_data;
+    if (!app || !app->recording_active) {
+        if (app) app->record_timer_id = 0;
+        return G_SOURCE_REMOVE;
+    }
+    app->record_elapsed_sec++;
+    update_record_timer_label(app);
+    return G_SOURCE_CONTINUE;
+}
+
+static void save_recorded_file_dialog(ScApp *app, const char *tmp_file) {
+    if (!tmp_file || !g_file_test(tmp_file, G_FILE_TEST_EXISTS)) {
+        app_set_status_message(app, "Recording finished with empty output.");
+        return;
+    }
+
+    char default_name[64];
+    snprintf(default_name, sizeof(default_name), "SnipClip-Recording%s", sc_record_format_ext(app->record_fmt));
+    GtkWidget *dlg = gtk_file_chooser_dialog_new(
+        "Save Screen Recording As",
+        GTK_WINDOW(app->window),
+        GTK_FILE_CHOOSER_ACTION_SAVE,
+        "_Discard",
+        GTK_RESPONSE_CANCEL,
+        "_Save",
+        GTK_RESPONSE_ACCEPT,
+        NULL
+    );
+    gtk_file_chooser_set_do_overwrite_confirmation(GTK_FILE_CHOOSER(dlg), TRUE);
+    gtk_file_chooser_set_current_name(GTK_FILE_CHOOSER(dlg), default_name);
+    const char *vids = g_get_user_special_dir(G_USER_DIRECTORY_VIDEOS);
+    if (vids) {
+        gtk_file_chooser_set_current_folder(GTK_FILE_CHOOSER(dlg), vids);
+    }
+
+    if (gtk_dialog_run(GTK_DIALOG(dlg)) == GTK_RESPONSE_ACCEPT) {
+        char *dest = gtk_file_chooser_get_filename(GTK_FILE_CHOOSER(dlg));
+        gtk_widget_destroy(dlg);
+        dlg = NULL;
+        if (dest) {
+            GFile *src_f = g_file_new_for_path(tmp_file);
+            GFile *dst_f = g_file_new_for_path(dest);
+            GError *err = NULL;
+            if (g_file_move(src_f, dst_f, G_FILE_COPY_OVERWRITE, NULL, NULL, NULL, &err)) {
+                char msg[512];
+                snprintf(msg, sizeof(msg), "Saved recording to %s", dest);
+                app_set_status_message(app, msg);
+            } else {
+                app_show_message_dialog(
+                    app,
+                    GTK_MESSAGE_ERROR,
+                    "Unable to save screen recording.",
+                    err && err->message ? err->message : "File move error."
+                );
+            }
+            if (err) g_error_free(err);
+            g_object_unref(src_f);
+            g_object_unref(dst_f);
+            g_free(dest);
+        }
+    }
+    if (dlg) gtk_widget_destroy(dlg);
+    g_unlink(tmp_file);
+}
+
+static void on_record_child_exited(GPid pid, gint status, gpointer user_data) {
+    (void)status;
+    ScApp *app = (ScApp *)user_data;
+    g_spawn_close_pid(pid);
+    if (!app) return;
+
+    app->record_pid = 0;
+    app->record_watch_id = 0;
+    if (app->record_timer_id != 0) {
+        g_source_remove(app->record_timer_id);
+        app->record_timer_id = 0;
+    }
+    app->recording_active = false;
+    if (app->record_stop_btn) {
+        gtk_button_set_label(GTK_BUTTON(app->record_stop_btn), "Stop & Save");
+        gtk_widget_set_sensitive(app->record_stop_btn, TRUE);
+    }
+    app_sync_record_controls(app);
+    app_present_window(app);
+
+    char tmp_copy[512];
+    snprintf(tmp_copy, sizeof(tmp_copy), "%s", app->record_tmp_path);
+    app->record_tmp_path[0] = '\0';
+    save_recorded_file_dialog(app, tmp_copy);
+}
+
+static void on_record_region_selected(ScRect physical_region, void *user_data) {
+    ScApp *app = (ScApp *)user_data;
+    app->capture_in_progress = false;
+
+    ScRecorderBackend backend = sc_recorder_select_backend(app->session.protocol, sc_has_binary_in_path, NULL);
+    if (backend == SC_REC_NONE) {
+        app_present_window(app);
+        app_show_message_dialog(
+            app,
+            GTK_MESSAGE_INFO,
+            "Screen recorder helper not installed.",
+            "Install 'wf-recorder' (Wayland) or 'ffmpeg' (X11) to enable screen recording."
+        );
+        return;
+    }
+
+    int ox = 0, oy = 0;
+    (void)ox;
+    (void)oy;
+    ScRect even = sc_recorder_even_rect(
+        physical_region,
+        physical_region.x + physical_region.width + 1,
+        physical_region.y + physical_region.height + 1
+    );
+    if (even.width < 16 || even.height < 16) {
+        app_present_window(app);
+        app_set_status_message(app, "Recording region too small.");
+        return;
+    }
+
+    snprintf(
+        app->record_tmp_path,
+        sizeof(app->record_tmp_path),
+        "%s/snipclip_rec_%ld%s",
+        g_get_tmp_dir(),
+        (long)getpid(),
+        sc_record_format_ext(app->record_fmt)
+    );
+
+    const char *argv[24];
+    char scratch[512];
+    size_t argc = sc_recorder_build_argv(
+        backend,
+        app->record_fmt,
+        &even,
+        app->session.x11_display,
+        app->record_tmp_path,
+        argv,
+        24,
+        scratch,
+        sizeof(scratch)
+    );
+    if (argc == 0) {
+        app_present_window(app);
+        return;
+    }
+
+    GError *err = NULL;
+    gboolean spawned = g_spawn_async_with_pipes(
+        NULL,
+        (gchar **)argv,
+        NULL,
+        G_SPAWN_DO_NOT_REAP_CHILD | G_SPAWN_SEARCH_PATH | G_SPAWN_STDOUT_TO_DEV_NULL | G_SPAWN_STDERR_TO_DEV_NULL,
+        NULL,
+        NULL,
+        &app->record_pid,
+        NULL,
+        NULL,
+        NULL,
+        &err
+    );
+    if (!spawned || app->record_pid == 0) {
+        if (err) g_error_free(err);
+        app_present_window(app);
+        app_show_message_dialog(
+            app,
+            GTK_MESSAGE_ERROR,
+            "Unable to start screen recording.",
+            "Failed to launch recorder process."
+        );
+        return;
+    }
+
+    app->recording_active = true;
+    app->record_elapsed_sec = 0;
+    update_record_timer_label(app);
+    app->record_watch_id = g_child_watch_add(app->record_pid, on_record_child_exited, app);
+    app->record_timer_id = g_timeout_add(1000, on_record_timer_tick, app);
+    app_sync_record_controls(app);
+    app_set_status_message(app, "Recording active. Click 'Stop & Save' when finished.");
+    app_present_window(app);
+}
+
+static gboolean perform_record_region_grab(gpointer user_data) {
+    ScApp *app = (ScApp *)user_data;
+    app->grab_timer_id = 0;
+    int ox = 0, oy = 0;
+    GdkPixbuf *desktop = sc_capture_desktop_pixbuf(&app->session, false, &ox, &oy);
+    if (!desktop) {
+        app->capture_in_progress = false;
+        app_present_window(app);
+        app_show_message_dialog(
+            app,
+            GTK_MESSAGE_WARNING,
+            "Unable to capture desktop for region selection.",
+            "Ensure a display capture backend is active."
+        );
+        return G_SOURCE_REMOVE;
+    }
+
+    sc_launch_region_overlay(
+        desktop,
+        ox,
+        oy,
+        app->snip_mode == SC_MODE_FULLSCREEN,
+        on_record_region_selected,
+        on_snip_cancelled,
+        app
+    );
+    g_object_unref(desktop);
+    return G_SOURCE_REMOVE;
+}
+
+static void trigger_screen_record(ScApp *app) {
+    if (!app || app->capture_in_progress || app->recording_active) return;
+
+    ScRecorderBackend backend = sc_recorder_select_backend(app->session.protocol, sc_has_binary_in_path, NULL);
+    if (backend == SC_REC_NONE) {
+        app_show_message_dialog(
+            app,
+            GTK_MESSAGE_INFO,
+            "Screen recorder helper not installed.",
+            "Install optional 'wf-recorder' (Wayland) or 'ffmpeg' (X11) to record screen regions."
+        );
+        return;
+    }
+
+    app->capture_in_progress = true;
+    bool was_visible = gtk_widget_get_visible(app->window);
+    app->window_was_visible = was_visible;
+    gtk_widget_hide(app->window);
+    while (gtk_events_pending()) {
+        gtk_main_iteration_do(FALSE);
+    }
+    if (app->grab_timer_id != 0) {
+        g_source_remove(app->grab_timer_id);
+    }
+    app->grab_timer_id = g_timeout_add(was_visible ? 200 : 40, perform_record_region_grab, app);
+}
+
+static void on_record_stop_clicked(GtkButton *btn, gpointer user_data) {
+    (void)btn;
+    ScApp *app = (ScApp *)user_data;
+    if (!app || !app->recording_active || app->record_pid == 0) return;
+    gtk_button_set_label(GTK_BUTTON(app->record_stop_btn), "Stopping...");
+    gtk_widget_set_sensitive(app->record_stop_btn, FALSE);
+    kill((pid_t)app->record_pid, SIGINT);
+}
+
+static void on_snip_mode_btn_clicked(GtkButton *btn, gpointer user_data) {
+    (void)btn;
+    ScApp *app = (ScApp *)user_data;
+    app->record_mode = false;
+    app_sync_record_controls(app);
+}
+
+static void on_record_mode_btn_clicked(GtkButton *btn, gpointer user_data) {
+    (void)btn;
+    ScApp *app = (ScApp *)user_data;
+    app->record_mode = true;
+    app_sync_record_controls(app);
+}
+
+static void on_record_format_changed(GtkComboBox *combo, gpointer user_data) {
+    ScApp *app = (ScApp *)user_data;
+    const gchar *id = gtk_combo_box_get_active_id(combo);
+    if (id) {
+        sc_record_format_from_string(id, &app->record_fmt);
+    }
+}
+
+static void trigger_new_snip(ScApp *app);
+
+static void on_tray_new_snip(void *user_data) {
+    trigger_new_snip((ScApp *)user_data);
+}
+
+static void on_tray_open_window(void *user_data) {
+    app_present_window((ScApp *)user_data);
+}
+
+static void on_tray_quit(void *user_data) {
+    ScApp *app = (ScApp *)user_data;
+    if (app && app->window) {
+        gtk_widget_destroy(app->window);
+    }
+}
+
 static void reset_new_button(ScApp *app) {
     if (!app->new_btn) return;
-    gtk_button_set_label(GTK_BUTTON(app->new_btn), "+ New");
-    gtk_widget_set_sensitive(app->new_btn, TRUE);
+    gtk_button_set_label(GTK_BUTTON(app->new_btn), app->record_mode ? "● Rec" : "+ New");
+    gtk_widget_set_sensitive(app->new_btn, !app->recording_active);
 }
 
 static void cancel_countdown(ScApp *app) {
@@ -532,7 +1191,12 @@ static void trigger_new_snip(ScApp *app) {
 
 static void on_new_clicked(GtkButton *btn, gpointer user_data) {
     (void)btn;
-    trigger_new_snip((ScApp *)user_data);
+    ScApp *app = (ScApp *)user_data;
+    if (app->record_mode) {
+        trigger_screen_record(app);
+    } else {
+        trigger_new_snip(app);
+    }
 }
 
 static void on_mode_changed(GtkComboBox *combo, gpointer user_data) {
@@ -1047,6 +1711,10 @@ static gboolean on_main_key_press(GtkWidget *widget, GdkEventKey *event, gpointe
             action_open_file(app);
             return TRUE;
         }
+        if (kv == GDK_KEY_p) {
+            action_pin_snip(app);
+            return TRUE;
+        }
         if (kv == GDK_KEY_z) {
             sc_editor_undo(app->editor);
             return TRUE;
@@ -1084,6 +1752,28 @@ static void on_window_destroy(GtkWidget *widget, gpointer user_data) {
         if (app->grab_timer_id != 0) {
             g_source_remove(app->grab_timer_id);
             app->grab_timer_id = 0;
+        }
+        if (app->record_timer_id != 0) {
+            g_source_remove(app->record_timer_id);
+            app->record_timer_id = 0;
+        }
+        if (app->record_watch_id != 0) {
+            g_source_remove(app->record_watch_id);
+            app->record_watch_id = 0;
+        }
+        if (app->record_pid != 0) {
+            kill((pid_t)app->record_pid, SIGTERM);
+            g_spawn_close_pid(app->record_pid);
+            app->record_pid = 0;
+        }
+        while (app->pinned_windows) {
+            ScPinWindow *pin = (ScPinWindow *)app->pinned_windows->data;
+            app->pinned_windows = g_list_delete_link(app->pinned_windows, app->pinned_windows);
+            sc_pin_window_destroy(pin);
+        }
+        if (app->tray_sni) {
+            sc_tray_sni_free(app->tray_sni);
+            app->tray_sni = NULL;
         }
         if (app->hotkey) {
             sc_global_hotkey_free(app->hotkey);
@@ -1153,6 +1843,7 @@ static void build_main_window(
 
     app->window = gtk_window_new(GTK_WINDOW_TOPLEVEL);
     app->editor = sc_editor_canvas_new(on_editor_state_changed, app);
+    sc_overlay_set_color_copied_callback(on_overlay_color_copied, app);
 
     const char *proto_upper = app->session.protocol == SC_PROTO_WAYLAND
                                   ? "WAYLAND"
@@ -1177,9 +1868,21 @@ static void build_main_window(
 
     app->new_btn = gtk_button_new_with_label("+ New");
     gtk_style_context_add_class(gtk_widget_get_style_context(app->new_btn), "sc-primary-btn");
-    gtk_widget_set_tooltip_text(app->new_btn, "Start a new snip (PrintScreen, Custom Shortcut, or Ctrl+N)");
+    gtk_widget_set_tooltip_text(app->new_btn, "Start a new snip or recording (PrintScreen, Custom Shortcut, or Ctrl+N)");
     g_signal_connect(app->new_btn, "clicked", G_CALLBACK(on_new_clicked), app);
     gtk_box_pack_start(GTK_BOX(cmd_bar), app->new_btn, FALSE, FALSE, 0);
+
+    app->snip_mode_btn = gtk_button_new_with_label("Snip");
+    gtk_style_context_add_class(gtk_widget_get_style_context(app->snip_mode_btn), "sc-mode-pill");
+    gtk_widget_set_tooltip_text(app->snip_mode_btn, "Screenshot snip mode");
+    g_signal_connect(app->snip_mode_btn, "clicked", G_CALLBACK(on_snip_mode_btn_clicked), app);
+    gtk_box_pack_start(GTK_BOX(cmd_bar), app->snip_mode_btn, FALSE, FALSE, 0);
+
+    app->record_mode_btn = gtk_button_new_with_label("Rec");
+    gtk_style_context_add_class(gtk_widget_get_style_context(app->record_mode_btn), "sc-mode-pill");
+    gtk_widget_set_tooltip_text(app->record_mode_btn, "Screen recording mode (.mp4 / .webm / .gif)");
+    g_signal_connect(app->record_mode_btn, "clicked", G_CALLBACK(on_record_mode_btn_clicked), app);
+    gtk_box_pack_start(GTK_BOX(cmd_bar), app->record_mode_btn, FALSE, FALSE, 0);
 
     app->mode_combo = gtk_combo_box_text_new();
     gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(app->mode_combo), "rectangle", "Rectangle");
@@ -1204,6 +1907,26 @@ static void build_main_window(
     }
     g_signal_connect(app->delay_combo, "changed", G_CALLBACK(on_delay_changed), app);
     gtk_box_pack_start(GTK_BOX(cmd_bar), app->delay_combo, FALSE, FALSE, 0);
+
+    app->record_format_combo = gtk_combo_box_text_new();
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(app->record_format_combo), "mp4", "MP4");
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(app->record_format_combo), "webm", "WebM");
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(app->record_format_combo), "gif", "GIF");
+    gtk_combo_box_set_active_id(GTK_COMBO_BOX(app->record_format_combo), "mp4");
+    gtk_widget_set_tooltip_text(app->record_format_combo, "Recording format");
+    g_signal_connect(app->record_format_combo, "changed", G_CALLBACK(on_record_format_changed), app);
+    gtk_box_pack_start(GTK_BOX(cmd_bar), app->record_format_combo, FALSE, FALSE, 0);
+    hide_with_no_show_all(app->record_format_combo);
+
+    app->record_timer_lbl = gtk_label_new("00:00");
+    gtk_box_pack_start(GTK_BOX(cmd_bar), app->record_timer_lbl, FALSE, FALSE, 3);
+    hide_with_no_show_all(app->record_timer_lbl);
+
+    app->record_stop_btn = gtk_button_new_with_label("Stop & Save");
+    gtk_style_context_add_class(gtk_widget_get_style_context(app->record_stop_btn), "sc-stop-btn");
+    g_signal_connect(app->record_stop_btn, "clicked", G_CALLBACK(on_record_stop_clicked), app);
+    gtk_box_pack_start(GTK_BOX(cmd_bar), app->record_stop_btn, FALSE, FALSE, 0);
+    hide_with_no_show_all(app->record_stop_btn);
 
     /* Expanding spacer */
     GtkWidget *spacer = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
@@ -1284,6 +2007,17 @@ static void build_main_window(
     g_signal_connect(app->clear_snip_btn, "clicked", G_CALLBACK(on_clear_snip_clicked), app);
     gtk_box_pack_start(GTK_BOX(menu_box), app->clear_snip_btn, FALSE, FALSE, 0);
 
+    app->autostart_check = gtk_check_button_new_with_label("Start in background at login");
+    char autostart_path[4096];
+    if (sc_autostart_default_path(autostart_path, sizeof(autostart_path))) {
+        gtk_toggle_button_set_active(
+            GTK_TOGGLE_BUTTON(app->autostart_check),
+            sc_autostart_is_enabled(autostart_path)
+        );
+    }
+    g_signal_connect(app->autostart_check, "toggled", G_CALLBACK(on_autostart_toggled), app);
+    gtk_box_pack_start(GTK_BOX(menu_box), app->autostart_check, FALSE, FALSE, 2);
+
     gtk_box_pack_start(GTK_BOX(menu_box), gtk_separator_new(GTK_ORIENTATION_HORIZONTAL), FALSE, FALSE, 2);
 
     char badge_txt[96];
@@ -1316,6 +2050,8 @@ static void build_main_window(
         { SC_TOOL_ELLIPSE, "Ellipse" },
         { SC_TOOL_LINE, "Line" },
         { SC_TOOL_ARROW, "Arrow" },
+        { SC_TOOL_TEXT, "Text" },
+        { SC_TOOL_STEP, "Step" },
         { SC_TOOL_REDACT, "Redact" },
         { SC_TOOL_PIXELATE, "Blur" },
         { SC_TOOL_CROP, "Crop" }
@@ -1355,6 +2091,54 @@ static void build_main_window(
     gtk_style_context_add_class(gtk_widget_get_style_context(clear_btn), "sc-tool-btn");
     g_signal_connect(clear_btn, "clicked", G_CALLBACK(on_clear_clicked), app);
     gtk_box_pack_start(GTK_BOX(annot_bar), clear_btn, FALSE, FALSE, 0);
+
+    gtk_box_pack_start(GTK_BOX(annot_bar), gtk_separator_new(GTK_ORIENTATION_VERTICAL), FALSE, FALSE, 3);
+
+    app->text_actions_btn = gtk_menu_button_new();
+    gtk_button_set_label(GTK_BUTTON(app->text_actions_btn), "Text Actions");
+    gtk_style_context_add_class(gtk_widget_get_style_context(app->text_actions_btn), "sc-tool-btn");
+    gtk_widget_set_tooltip_text(app->text_actions_btn, "Offline OCR text extraction & auto-redaction");
+    app->text_actions_popover = gtk_popover_new(app->text_actions_btn);
+    gtk_menu_button_set_popover(GTK_MENU_BUTTON(app->text_actions_btn), app->text_actions_popover);
+    GtkWidget *ta_box = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
+    gtk_container_set_border_width(GTK_CONTAINER(ta_box), 6);
+    GtkWidget *copy_all_ocr_btn = make_popover_menu_btn("Copy All Text");
+    g_signal_connect(copy_all_ocr_btn, "clicked", G_CALLBACK(on_ocr_copy_all_clicked), app);
+    gtk_box_pack_start(GTK_BOX(ta_box), copy_all_ocr_btn, FALSE, FALSE, 0);
+    GtkWidget *redact_ocr_btn = make_popover_menu_btn("Auto-Redact Sensitive Text");
+    g_signal_connect(redact_ocr_btn, "clicked", G_CALLBACK(on_ocr_auto_redact_clicked), app);
+    gtk_box_pack_start(GTK_BOX(ta_box), redact_ocr_btn, FALSE, FALSE, 0);
+    gtk_widget_show_all(ta_box);
+    gtk_container_add(GTK_CONTAINER(app->text_actions_popover), ta_box);
+    gtk_box_pack_start(GTK_BOX(annot_bar), app->text_actions_btn, FALSE, FALSE, 0);
+
+    app->scan_qr_btn = gtk_button_new_with_label("Scan QR");
+    gtk_style_context_add_class(gtk_widget_get_style_context(app->scan_qr_btn), "sc-tool-btn");
+    gtk_widget_set_tooltip_text(app->scan_qr_btn, "Scan QR code in snip");
+    g_signal_connect(app->scan_qr_btn, "clicked", G_CALLBACK(on_scan_qr_clicked), app);
+    gtk_box_pack_start(GTK_BOX(annot_bar), app->scan_qr_btn, FALSE, FALSE, 0);
+
+    app->beautify_btn = gtk_toggle_button_new_with_label("Beautify");
+    gtk_style_context_add_class(gtk_widget_get_style_context(app->beautify_btn), "sc-tool-btn");
+    gtk_widget_set_tooltip_text(app->beautify_btn, "Toggle padded rounded frame with drop shadow");
+    g_signal_connect(app->beautify_btn, "toggled", G_CALLBACK(on_beautify_toggled), app);
+    gtk_box_pack_start(GTK_BOX(annot_bar), app->beautify_btn, FALSE, FALSE, 0);
+
+    app->beautify_style_combo = gtk_combo_box_text_new();
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(app->beautify_style_combo), "ocean", "Ocean");
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(app->beautify_style_combo), "sunset", "Sunset");
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(app->beautify_style_combo), "slate", "Slate");
+    gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(app->beautify_style_combo), "mint", "Mint");
+    gtk_combo_box_set_active_id(GTK_COMBO_BOX(app->beautify_style_combo), "ocean");
+    gtk_widget_set_sensitive(app->beautify_style_combo, FALSE);
+    g_signal_connect(app->beautify_style_combo, "changed", G_CALLBACK(on_beautify_style_changed), app);
+    gtk_box_pack_start(GTK_BOX(annot_bar), app->beautify_style_combo, FALSE, FALSE, 0);
+
+    app->pin_btn = gtk_button_new_with_label("Pin");
+    gtk_style_context_add_class(gtk_widget_get_style_context(app->pin_btn), "sc-tool-btn");
+    gtk_widget_set_tooltip_text(app->pin_btn, "Pin snip always-on-top (Ctrl+P)");
+    g_signal_connect(app->pin_btn, "clicked", G_CALLBACK(on_pin_clicked), app);
+    gtk_box_pack_start(GTK_BOX(annot_bar), app->pin_btn, FALSE, FALSE, 0);
 
     gtk_container_add(GTK_CONTAINER(app->annot_scroll), annot_bar);
     GtkWidget *annot_vp = gtk_bin_get_child(GTK_BIN(app->annot_scroll));
@@ -1458,6 +2242,7 @@ static void build_main_window(
     gtk_window_set_position(GTK_WINDOW(app->window), GTK_WIN_POS_CENTER);
 
     app_sync_tool_buttons(app);
+    app_sync_record_controls(app);
     app_sync_window_mode(app, false);
 
     if (!present_window) {
@@ -1693,8 +2478,21 @@ int main(int argc, char **argv) {
         sc_global_hotkey_bind(app.hotkey, app.custom_keyval, app.custom_mods);
     }
 
+    if (app.background_mode) {
+        ScTrayCallbacks tray_cbs = {
+            on_tray_new_snip,
+            on_tray_open_window,
+            on_tray_quit
+        };
+        app.tray_sni = sc_tray_sni_new(&tray_cbs, &app);
+    }
+
     gtk_main();
 
+    if (app.tray_sni) {
+        sc_tray_sni_free(app.tray_sni);
+        app.tray_sni = NULL;
+    }
     if (app.hotkey) {
         sc_global_hotkey_free(app.hotkey);
         app.hotkey = NULL;

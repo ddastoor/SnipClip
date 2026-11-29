@@ -1,6 +1,7 @@
 #include "editor_canvas.h"
 
 #include <math.h>
+#include <pango/pangocairo.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -16,6 +17,7 @@ typedef struct {
     ScPoint *pts;
     size_t count;
     size_t cap;
+    char *text;
 } ScStrokeItem;
 
 typedef struct {
@@ -44,6 +46,7 @@ struct ScEditorCanvas {
     GdkRGBA color;
     double stroke_width;
     double zoom;
+    ScBeautifyConfig beautify;
 
     ScRuler ruler;
     bool dragging_ruler;
@@ -56,6 +59,11 @@ struct ScEditorCanvas {
     double crop_start_x;
     double crop_start_y;
 
+    GtkWidget *text_popover;
+    GtkWidget *text_entry;
+    double pending_text_x;
+    double pending_text_y;
+
     ScEditorStateCb on_state_changed;
     void *user_data;
 };
@@ -66,6 +74,8 @@ static void stroke_free(ScStrokeItem *it) {
     it->pts = NULL;
     it->count = 0;
     it->cap = 0;
+    g_free(it->text);
+    it->text = NULL;
 }
 
 static ScStrokeItem stroke_clone(const ScStrokeItem *src) {
@@ -74,6 +84,9 @@ static ScStrokeItem stroke_clone(const ScStrokeItem *src) {
     dst.kind = src->kind;
     dst.color = src->color;
     dst.width = src->width;
+    if (src->text) {
+        dst.text = g_strdup(src->text);
+    }
     if (src->count > 0 && src->pts) {
         dst.pts = (ScPoint *)malloc(src->count * sizeof(ScPoint));
         if (dst.pts) {
@@ -148,8 +161,12 @@ static void editor_sync_size_request(ScEditorCanvas *ed) {
         gtk_widget_set_size_request(ed->drawing_area, -1, -1);
         return;
     }
-    int w = (int)(gdk_pixbuf_get_width(ed->pixbuf) * ed->zoom) + 32;
-    int h = (int)(gdk_pixbuf_get_height(ed->pixbuf) * ed->zoom) + 32;
+    int iw = gdk_pixbuf_get_width(ed->pixbuf);
+    int ih = gdk_pixbuf_get_height(ed->pixbuf);
+    int bw = iw, bh = ih;
+    sc_compute_beautify_dimensions(iw, ih, &ed->beautify, &bw, &bh);
+    int w = (int)(bw * ed->zoom) + 32;
+    int h = (int)(bh * ed->zoom) + 32;
     gtk_widget_set_size_request(ed->drawing_area, w, h);
 }
 
@@ -203,6 +220,15 @@ static void editor_append_item(ScEditorCanvas *ed, const ScStrokeItem *item) {
     ed->items[ed->item_count++] = stroke_clone(item);
 }
 
+static int beautify_pad_px(const ScEditorCanvas *ed) {
+    if (!ed || !ed->beautify.enabled || !ed->pixbuf) return 0;
+    int iw = gdk_pixbuf_get_width(ed->pixbuf);
+    int ih = gdk_pixbuf_get_height(ed->pixbuf);
+    int bw = iw, bh = ih;
+    sc_compute_beautify_dimensions(iw, ih, &ed->beautify, &bw, &bh);
+    return (bw - iw) / 2;
+}
+
 static void editor_canvas_origin(const ScEditorCanvas *ed, double *out_ox, double *out_oy) {
     if (!ed->pixbuf) {
         *out_ox = 0.0;
@@ -211,15 +237,27 @@ static void editor_canvas_origin(const ScEditorCanvas *ed, double *out_ox, doubl
     }
     int alloc_w = gtk_widget_get_allocated_width(ed->drawing_area);
     int alloc_h = gtk_widget_get_allocated_height(ed->drawing_area);
-    double sw = gdk_pixbuf_get_width(ed->pixbuf) * ed->zoom;
-    double sh = gdk_pixbuf_get_height(ed->pixbuf) * ed->zoom;
+    int iw = gdk_pixbuf_get_width(ed->pixbuf);
+    int ih = gdk_pixbuf_get_height(ed->pixbuf);
+    int bw = iw, bh = ih;
+    sc_compute_beautify_dimensions(iw, ih, &ed->beautify, &bw, &bh);
+    double sw = bw * ed->zoom;
+    double sh = bh * ed->zoom;
     *out_ox = fmax(16.0, (alloc_w - sw) / 2.0);
     *out_oy = fmax(16.0, (alloc_h - sh) / 2.0);
 }
 
-static ScPoint widget_to_image(const ScEditorCanvas *ed, double wx, double wy) {
+static void editor_image_origin(const ScEditorCanvas *ed, double *out_ox, double *out_oy) {
     double ox = 0.0, oy = 0.0;
     editor_canvas_origin(ed, &ox, &oy);
+    double pad = (double)beautify_pad_px(ed) * ed->zoom;
+    *out_ox = ox + pad;
+    *out_oy = oy + pad;
+}
+
+static ScPoint widget_to_image(const ScEditorCanvas *ed, double wx, double wy) {
+    double ox = 0.0, oy = 0.0;
+    editor_image_origin(ed, &ox, &oy);
     ScPoint p = { (wx - ox) / ed->zoom, (wy - oy) / ed->zoom };
     return p;
 }
@@ -256,11 +294,101 @@ static void draw_pixelate_mosaic(cairo_t *cr, const GdkPixbuf *backing, ScRect r
     }
 }
 
-static void draw_stroke_item(cairo_t *cr, const ScStrokeItem *it, const GdkPixbuf *backing) {
+static void measure_text_bounds(const char *text, double stroke_width, double *out_w, double *out_h) {
+    double font_px = sc_text_font_size(stroke_width);
+    double w = fmax(24.0, (double)strlen(text ? text : "") * font_px * 0.6);
+    double h = fmax(16.0, font_px * 1.35);
+
+    cairo_surface_t *tmp = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 1, 1);
+    if (cairo_surface_status(tmp) == CAIRO_STATUS_SUCCESS) {
+        cairo_t *cr = cairo_create(tmp);
+        PangoLayout *layout = pango_cairo_create_layout(cr);
+        PangoFontDescription *desc = pango_font_description_new();
+        pango_font_description_set_family(desc, "Sans");
+        pango_font_description_set_weight(desc, PANGO_WEIGHT_BOLD);
+        pango_font_description_set_absolute_size(desc, font_px * PANGO_SCALE);
+        pango_layout_set_font_description(layout, desc);
+        pango_layout_set_text(layout, text ? text : "", -1);
+        int pw = 0, ph = 0;
+        pango_layout_get_pixel_size(layout, &pw, &ph);
+        if (pw > 0) w = (double)pw;
+        if (ph > 0) h = (double)ph;
+        pango_font_description_free(desc);
+        g_object_unref(layout);
+        cairo_destroy(cr);
+    }
+    cairo_surface_destroy(tmp);
+
+    if (out_w) *out_w = w;
+    if (out_h) *out_h = h;
+}
+
+static void draw_stroke_item(cairo_t *cr, const ScStrokeItem *it, const GdkPixbuf *backing, int step_num) {
     if (!it || it->count == 0) return;
 
     cairo_save(cr);
-    if (it->kind == SC_TOOL_HIGHLIGHTER) {
+    if (it->kind == SC_TOOL_STEP) {
+        double r = sc_step_badge_radius(it->width);
+        double cx = it->pts[0].x;
+        double cy = it->pts[0].y;
+        bool light = sc_color_is_light(it->color.red, it->color.green, it->color.blue);
+
+        cairo_set_source_rgba(cr, it->color.red, it->color.green, it->color.blue, 1.0);
+        cairo_arc(cr, cx, cy, r, 0.0, 2.0 * M_PI);
+        cairo_fill(cr);
+
+        if (light) {
+            cairo_set_source_rgba(cr, 0.06, 0.09, 0.16, 0.85);
+        } else {
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.90);
+        }
+        cairo_set_line_width(cr, 1.5);
+        cairo_arc(cr, cx, cy, r, 0.0, 2.0 * M_PI);
+        cairo_stroke(cr);
+
+        char num_buf[24];
+        snprintf(num_buf, sizeof(num_buf), "%d", step_num > 0 ? step_num : 1);
+        cairo_select_font_face(cr, "Sans", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+        cairo_set_font_size(cr, r * 1.15);
+        cairo_text_extents_t ext;
+        cairo_text_extents(cr, num_buf, &ext);
+        if (light) {
+            cairo_set_source_rgb(cr, 0.06, 0.09, 0.16);
+        } else {
+            cairo_set_source_rgb(cr, 1.0, 1.0, 1.0);
+        }
+        cairo_move_to(
+            cr,
+            cx - (ext.width / 2.0 + ext.x_bearing),
+            cy - (ext.height / 2.0 + ext.y_bearing)
+        );
+        cairo_show_text(cr, num_buf);
+    } else if (it->kind == SC_TOOL_TEXT && it->text && it->text[0] != '\0') {
+        double font_px = sc_text_font_size(it->width);
+        PangoLayout *layout = pango_cairo_create_layout(cr);
+        PangoFontDescription *desc = pango_font_description_new();
+        pango_font_description_set_family(desc, "Sans");
+        pango_font_description_set_weight(desc, PANGO_WEIGHT_BOLD);
+        pango_font_description_set_absolute_size(desc, font_px * PANGO_SCALE);
+        pango_layout_set_font_description(layout, desc);
+        pango_layout_set_text(layout, it->text, -1);
+
+        bool light = sc_color_is_light(it->color.red, it->color.green, it->color.blue);
+        if (light) {
+            cairo_set_source_rgba(cr, 0.06, 0.09, 0.16, 0.55);
+        } else {
+            cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.55);
+        }
+        cairo_move_to(cr, it->pts[0].x + 1.0, it->pts[0].y + 1.0);
+        pango_cairo_show_layout(cr, layout);
+
+        cairo_set_source_rgba(cr, it->color.red, it->color.green, it->color.blue, 1.0);
+        cairo_move_to(cr, it->pts[0].x, it->pts[0].y);
+        pango_cairo_show_layout(cr, layout);
+
+        pango_font_description_free(desc);
+        g_object_unref(layout);
+    } else if (it->kind == SC_TOOL_HIGHLIGHTER) {
         cairo_set_source_rgba(cr, it->color.red, it->color.green, it->color.blue, 0.42);
         cairo_set_line_width(cr, it->width);
         cairo_set_line_cap(cr, CAIRO_LINE_CAP_BUTT);
@@ -381,7 +509,8 @@ static void draw_ruler_overlay(cairo_t *cr, const ScRuler *ruler) {
 static void erase_near_point(ScEditorCanvas *ed, ScPoint pt) {
     for (long i = (long)ed->item_count - 1; i >= 0; --i) {
         ScStrokeItem *it = &ed->items[i];
-        if (sc_hit_test_annotation(pt.x, pt.y, it->kind, it->pts, it->count, 14.0)) {
+        double thresh = it->kind == SC_TOOL_STEP ? fmax(14.0, sc_step_badge_radius(it->width) + 4.0) : 14.0;
+        if (sc_hit_test_annotation(pt.x, pt.y, it->kind, it->pts, it->count, thresh)) {
             editor_push_undo(ed);
             stroke_free(it);
             if ((size_t)i + 1 < ed->item_count) {
@@ -424,6 +553,47 @@ static gboolean on_canvas_scroll(GtkWidget *widget, GdkEventScroll *event, gpoin
     return FALSE;
 }
 
+static void on_text_popover_submit(GtkWidget *widget, gpointer user_data) {
+    (void)widget;
+    ScEditorCanvas *ed = (ScEditorCanvas *)user_data;
+    if (!ed || !ed->text_entry) return;
+    const char *txt = gtk_entry_get_text(GTK_ENTRY(ed->text_entry));
+    if (txt && *txt) {
+        sc_editor_add_text_annotation(ed, ed->pending_text_x, ed->pending_text_y, txt);
+    }
+    if (ed->text_popover) {
+        gtk_popover_popdown(GTK_POPOVER(ed->text_popover));
+    }
+}
+
+static void show_text_input_popover(ScEditorCanvas *ed, double widget_x, double widget_y, double img_x, double img_y) {
+    if (!ed || !ed->drawing_area || !gtk_widget_get_realized(ed->drawing_area)) return;
+    ed->pending_text_x = img_x;
+    ed->pending_text_y = img_y;
+
+    if (!ed->text_popover) {
+        ed->text_popover = gtk_popover_new(ed->drawing_area);
+        GtkWidget *box = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
+        gtk_container_set_border_width(GTK_CONTAINER(box), 6);
+        ed->text_entry = gtk_entry_new();
+        gtk_entry_set_placeholder_text(GTK_ENTRY(ed->text_entry), "Enter callout text...");
+        gtk_entry_set_width_chars(GTK_ENTRY(ed->text_entry), 20);
+        g_signal_connect(ed->text_entry, "activate", G_CALLBACK(on_text_popover_submit), ed);
+        GtkWidget *ok_btn = gtk_button_new_with_label("Add");
+        g_signal_connect(ok_btn, "clicked", G_CALLBACK(on_text_popover_submit), ed);
+        gtk_box_pack_start(GTK_BOX(box), ed->text_entry, TRUE, TRUE, 0);
+        gtk_box_pack_start(GTK_BOX(box), ok_btn, FALSE, FALSE, 0);
+        gtk_container_add(GTK_CONTAINER(ed->text_popover), box);
+        gtk_widget_show_all(box);
+    }
+
+    GdkRectangle rect = { (int)llround(widget_x), (int)llround(widget_y), 1, 1 };
+    gtk_popover_set_pointing_to(GTK_POPOVER(ed->text_popover), &rect);
+    gtk_entry_set_text(GTK_ENTRY(ed->text_entry), "");
+    gtk_popover_popup(GTK_POPOVER(ed->text_popover));
+    gtk_widget_grab_focus(ed->text_entry);
+}
+
 static gboolean on_canvas_button_press(GtkWidget *widget, GdkEventButton *event, gpointer user_data) {
     (void)widget;
     ScEditorCanvas *ed = (ScEditorCanvas *)user_data;
@@ -456,6 +626,16 @@ static gboolean on_canvas_button_press(GtkWidget *widget, GdkEventButton *event,
 
     if (ed->tool == SC_TOOL_ERASER) {
         erase_near_point(ed, img_pt);
+        return TRUE;
+    }
+
+    if (ed->tool == SC_TOOL_STEP) {
+        sc_editor_add_step_annotation(ed, img_pt.x, img_pt.y);
+        return TRUE;
+    }
+
+    if (ed->tool == SC_TOOL_TEXT) {
+        show_text_input_popover(ed, event->x, event->y, img_pt.x, img_pt.y);
         return TRUE;
     }
 
@@ -549,6 +729,72 @@ static gboolean on_canvas_button_release(GtkWidget *widget, GdkEventButton *even
     return FALSE;
 }
 
+static void cairo_rounded_rect_path(cairo_t *cr, double x, double y, double w, double h, double radius) {
+    double r = fmin(radius, fmin(w, h) / 2.0);
+    if (r <= 0.5) {
+        cairo_rectangle(cr, x, y, w, h);
+        return;
+    }
+    cairo_new_sub_path(cr);
+    cairo_arc(cr, x + w - r, y + r, r, -M_PI / 2.0, 0.0);
+    cairo_arc(cr, x + w - r, y + h - r, r, 0.0, M_PI / 2.0);
+    cairo_arc(cr, x + r, y + h - r, r, M_PI / 2.0, M_PI);
+    cairo_arc(cr, x + r, y + r, r, M_PI, 3.0 * M_PI / 2.0);
+    cairo_close_path(cr);
+}
+
+static void draw_beautify_backdrop_and_shadow(
+    cairo_t *cr,
+    const ScBeautifyConfig *cfg,
+    int bw,
+    int bh,
+    int pad,
+    int iw,
+    int ih
+) {
+    cairo_pattern_t *pat = cairo_pattern_create_linear(0.0, 0.0, (double)bw, (double)bh);
+    switch (cfg->style) {
+        case SC_BEAUTIFY_SUNSET:
+            cairo_pattern_add_color_stop_rgb(pat, 0.0, 0.976, 0.451, 0.086); /* #f97316 */
+            cairo_pattern_add_color_stop_rgb(pat, 1.0, 0.925, 0.282, 0.600); /* #ec4899 */
+            break;
+        case SC_BEAUTIFY_SLATE:
+            cairo_pattern_add_color_stop_rgb(pat, 0.0, 0.200, 0.255, 0.333); /* #334155 */
+            cairo_pattern_add_color_stop_rgb(pat, 1.0, 0.059, 0.090, 0.165); /* #0f172a */
+            break;
+        case SC_BEAUTIFY_MINT:
+            cairo_pattern_add_color_stop_rgb(pat, 0.0, 0.063, 0.725, 0.506); /* #10b981 */
+            cairo_pattern_add_color_stop_rgb(pat, 1.0, 0.051, 0.580, 0.533); /* #0d9488 */
+            break;
+        case SC_BEAUTIFY_OCEAN:
+        default:
+            cairo_pattern_add_color_stop_rgb(pat, 0.0, 0.055, 0.647, 0.914); /* #0ea5e9 */
+            cairo_pattern_add_color_stop_rgb(pat, 1.0, 0.388, 0.400, 0.945); /* #6366f1 */
+            break;
+    }
+    cairo_set_source(cr, pat);
+    cairo_rectangle(cr, 0.0, 0.0, (double)bw, (double)bh);
+    cairo_fill(cr);
+    cairo_pattern_destroy(pat);
+
+    /* Soft layered drop shadow behind inner rounded frame */
+    double r = (double)(cfg->corner_radius > 0 ? cfg->corner_radius : 12);
+    for (int s = 5; s >= 1; --s) {
+        double spread = (double)s * 2.2;
+        double y_off = (double)s * 1.8;
+        cairo_set_source_rgba(cr, 0.02, 0.04, 0.10, 0.055);
+        cairo_rounded_rect_path(
+            cr,
+            (double)pad - spread * 0.5,
+            (double)pad + y_off - spread * 0.3,
+            (double)iw + spread,
+            (double)ih + spread,
+            r + spread * 0.3
+        );
+        cairo_fill(cr);
+    }
+}
+
 static gboolean on_canvas_draw(GtkWidget *widget, cairo_t *cr, gpointer user_data) {
     ScEditorCanvas *ed = (ScEditorCanvas *)user_data;
     int aw = gtk_widget_get_allocated_width(widget);
@@ -583,6 +829,10 @@ static gboolean on_canvas_draw(GtkWidget *widget, cairo_t *cr, gpointer user_dat
 
     int iw = gdk_pixbuf_get_width(ed->pixbuf);
     int ih = gdk_pixbuf_get_height(ed->pixbuf);
+    int bw = iw, bh = ih;
+    sc_compute_beautify_dimensions(iw, ih, &ed->beautify, &bw, &bh);
+    int pad = ed->beautify.enabled ? (bw - iw) / 2 : 0;
+
     double ox = 0.0, oy = 0.0;
     editor_canvas_origin(ed, &ox, &oy);
 
@@ -590,19 +840,47 @@ static gboolean on_canvas_draw(GtkWidget *widget, cairo_t *cr, gpointer user_dat
     cairo_translate(cr, ox, oy);
     cairo_scale(cr, ed->zoom, ed->zoom);
 
-    cairo_set_source_rgb(cr, 0.80, 0.84, 0.88);
-    cairo_set_line_width(cr, 1.0 / ed->zoom);
-    cairo_rectangle(cr, -1.0, -1.0, iw + 2.0, ih + 2.0);
-    cairo_stroke(cr);
+    if (ed->beautify.enabled) {
+        draw_beautify_backdrop_and_shadow(cr, &ed->beautify, bw, bh, pad, iw, ih);
+        cairo_translate(cr, (double)pad, (double)pad);
+        cairo_save(cr);
+        cairo_rounded_rect_path(
+            cr,
+            0.0,
+            0.0,
+            (double)iw,
+            (double)ih,
+            (double)(ed->beautify.corner_radius > 0 ? ed->beautify.corner_radius : 12)
+        );
+        cairo_clip(cr);
+    } else {
+        cairo_set_source_rgb(cr, 0.80, 0.84, 0.88);
+        cairo_set_line_width(cr, 1.0 / ed->zoom);
+        cairo_rectangle(cr, -1.0, -1.0, iw + 2.0, ih + 2.0);
+        cairo_stroke(cr);
+    }
 
     gdk_cairo_set_source_pixbuf(cr, ed->pixbuf, 0.0, 0.0);
     cairo_paint(cr);
 
+    int step_seq = 0;
     for (size_t i = 0; i < ed->item_count; ++i) {
-        draw_stroke_item(cr, &ed->items[i], ed->pixbuf);
+        if (ed->items[i].kind == SC_TOOL_STEP) {
+            step_seq++;
+        }
+        draw_stroke_item(cr, &ed->items[i], ed->pixbuf, step_seq);
     }
     if (ed->has_active_item) {
-        draw_stroke_item(cr, &ed->active_item, ed->pixbuf);
+        draw_stroke_item(
+            cr,
+            &ed->active_item,
+            ed->pixbuf,
+            ed->active_item.kind == SC_TOOL_STEP ? step_seq + 1 : 0
+        );
+    }
+
+    if (ed->beautify.enabled) {
+        cairo_restore(cr);
     }
 
     draw_ruler_overlay(cr, &ed->ruler);
@@ -646,6 +924,7 @@ ScEditorCanvas *sc_editor_canvas_new(ScEditorStateCb on_state_changed, void *use
     gdk_rgba_parse(&ed->color, "#ef4444");
     ed->stroke_width = 3.0;
     ed->zoom = 1.0;
+    sc_beautify_init_defaults(&ed->beautify);
     ed->ruler = sc_fit_ruler_to_canvas(640, 420, false, 0.0);
     ed->on_state_changed = on_state_changed;
     ed->user_data = user_data;
@@ -672,6 +951,11 @@ ScEditorCanvas *sc_editor_canvas_new(ScEditorStateCb on_state_changed, void *use
 
 void sc_editor_canvas_free(ScEditorCanvas *ed) {
     if (!ed) return;
+    if (ed->text_popover) {
+        gtk_widget_destroy(ed->text_popover);
+        ed->text_popover = NULL;
+        ed->text_entry = NULL;
+    }
     if (ed->pixbuf) g_object_unref(ed->pixbuf);
     for (size_t i = 0; i < ed->item_count; ++i) {
         stroke_free(&ed->items[i]);
@@ -868,7 +1152,7 @@ bool sc_editor_is_crop_active(const ScEditorCanvas *ed) {
 
 void sc_editor_apply_crop(ScEditorCanvas *ed) {
     if (!ed || !ed->crop_active || !ed->pixbuf) return;
-    GdkPixbuf *flattened = sc_editor_render_pixbuf(ed);
+    GdkPixbuf *flattened = sc_editor_render_unframed_pixbuf(ed);
     if (!flattened) return;
 
     int fw = gdk_pixbuf_get_width(flattened);
@@ -924,7 +1208,7 @@ void sc_editor_cancel_crop(ScEditorCanvas *ed) {
     gtk_widget_queue_draw(ed->drawing_area);
 }
 
-GdkPixbuf *sc_editor_render_pixbuf(const ScEditorCanvas *ed) {
+GdkPixbuf *sc_editor_render_unframed_pixbuf(const ScEditorCanvas *ed) {
     if (!ed || !ed->pixbuf) return NULL;
     int w = gdk_pixbuf_get_width(ed->pixbuf);
     int h = gdk_pixbuf_get_height(ed->pixbuf);
@@ -936,12 +1220,139 @@ GdkPixbuf *sc_editor_render_pixbuf(const ScEditorCanvas *ed) {
     gdk_cairo_set_source_pixbuf(cr, ed->pixbuf, 0.0, 0.0);
     cairo_paint(cr);
 
+    int step_seq = 0;
     for (size_t i = 0; i < ed->item_count; ++i) {
-        draw_stroke_item(cr, &ed->items[i], ed->pixbuf);
+        if (ed->items[i].kind == SC_TOOL_STEP) {
+            step_seq++;
+        }
+        draw_stroke_item(cr, &ed->items[i], ed->pixbuf, step_seq);
     }
     cairo_destroy(cr);
 
     GdkPixbuf *result = gdk_pixbuf_get_from_surface(surf, 0, 0, w, h);
     cairo_surface_destroy(surf);
     return result;
+}
+
+GdkPixbuf *sc_editor_render_pixbuf(const ScEditorCanvas *ed) {
+    if (!ed || !ed->pixbuf) return NULL;
+    if (!ed->beautify.enabled) {
+        return sc_editor_render_unframed_pixbuf(ed);
+    }
+
+    GdkPixbuf *unframed = sc_editor_render_unframed_pixbuf(ed);
+    if (!unframed) return NULL;
+
+    int iw = gdk_pixbuf_get_width(unframed);
+    int ih = gdk_pixbuf_get_height(unframed);
+    int bw = iw, bh = ih;
+    sc_compute_beautify_dimensions(iw, ih, &ed->beautify, &bw, &bh);
+    int pad = (bw - iw) / 2;
+
+    cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, bw, bh);
+    cairo_t *cr = cairo_create(surf);
+    cairo_set_antialias(cr, CAIRO_ANTIALIAS_BEST);
+
+    draw_beautify_backdrop_and_shadow(cr, &ed->beautify, bw, bh, pad, iw, ih);
+
+    cairo_save(cr);
+    cairo_rounded_rect_path(
+        cr,
+        (double)pad,
+        (double)pad,
+        (double)iw,
+        (double)ih,
+        (double)(ed->beautify.corner_radius > 0 ? ed->beautify.corner_radius : 12)
+    );
+    cairo_clip(cr);
+    gdk_cairo_set_source_pixbuf(cr, unframed, (double)pad, (double)pad);
+    cairo_paint(cr);
+    cairo_restore(cr);
+
+    cairo_destroy(cr);
+    g_object_unref(unframed);
+
+    GdkPixbuf *result = gdk_pixbuf_get_from_surface(surf, 0, 0, bw, bh);
+    cairo_surface_destroy(surf);
+    return result;
+}
+
+void sc_editor_add_text_annotation(ScEditorCanvas *ed, double x, double y, const char *text) {
+    if (!ed || !ed->pixbuf || !text || !*text) return;
+    double tw = 0.0, th = 0.0;
+    measure_text_bounds(text, ed->stroke_width, &tw, &th);
+
+    ScStrokeItem it;
+    memset(&it, 0, sizeof(it));
+    it.kind = SC_TOOL_TEXT;
+    it.color = ed->color;
+    it.width = ed->stroke_width;
+    it.text = g_strdup(text);
+    stroke_add_point(&it, x, y);
+    stroke_add_point(&it, x + tw, y + th);
+
+    editor_push_undo(ed);
+    editor_append_item(ed, &it);
+    stroke_free(&it);
+    editor_notify(ed);
+    gtk_widget_queue_draw(ed->drawing_area);
+}
+
+void sc_editor_add_step_annotation(ScEditorCanvas *ed, double x, double y) {
+    if (!ed || !ed->pixbuf) return;
+
+    ScStrokeItem it;
+    memset(&it, 0, sizeof(it));
+    it.kind = SC_TOOL_STEP;
+    it.color = ed->color;
+    it.width = ed->stroke_width;
+    stroke_add_point(&it, x, y);
+
+    editor_push_undo(ed);
+    editor_append_item(ed, &it);
+    stroke_free(&it);
+    editor_notify(ed);
+    gtk_widget_queue_draw(ed->drawing_area);
+}
+
+void sc_editor_add_redact_rects(ScEditorCanvas *ed, const ScRect *rects, size_t count) {
+    if (!ed || !ed->pixbuf || !rects || count == 0) return;
+
+    bool any_valid = false;
+    for (size_t i = 0; i < count; ++i) {
+        if (rects[i].width > 0 && rects[i].height > 0) {
+            any_valid = true;
+            break;
+        }
+    }
+    if (!any_valid) return;
+
+    editor_push_undo(ed);
+    for (size_t i = 0; i < count; ++i) {
+        if (rects[i].width <= 0 || rects[i].height <= 0) continue;
+        ScStrokeItem it;
+        memset(&it, 0, sizeof(it));
+        it.kind = SC_TOOL_REDACT;
+        it.color = ed->color;
+        it.width = ed->stroke_width;
+        stroke_add_point(&it, (double)rects[i].x, (double)rects[i].y);
+        stroke_add_point(&it, (double)(rects[i].x + rects[i].width), (double)(rects[i].y + rects[i].height));
+        editor_append_item(ed, &it);
+        stroke_free(&it);
+    }
+    editor_notify(ed);
+    gtk_widget_queue_draw(ed->drawing_area);
+}
+
+void sc_editor_set_beautify(ScEditorCanvas *ed, const ScBeautifyConfig *cfg) {
+    if (!ed || !cfg) return;
+    ed->beautify = *cfg;
+    editor_sync_size_request(ed);
+    editor_notify(ed);
+    gtk_widget_queue_draw(ed->drawing_area);
+}
+
+void sc_editor_get_beautify(const ScEditorCanvas *ed, ScBeautifyConfig *out_cfg) {
+    if (!ed || !out_cfg) return;
+    *out_cfg = ed->beautify;
 }

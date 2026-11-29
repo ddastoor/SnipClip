@@ -1,9 +1,18 @@
 #include "overlay.h"
 
+#include <gdk/gdkkeysyms.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static ScColorCopiedFn s_color_copied_cb = NULL;
+static void *s_color_copied_ud = NULL;
+
+void sc_overlay_set_color_copied_callback(ScColorCopiedFn cb, void *user_data) {
+    s_color_copied_cb = cb;
+    s_color_copied_ud = user_data;
+}
 
 typedef struct {
     GtkWidget *window;
@@ -17,19 +26,23 @@ typedef struct {
     size_t window_count;
     int hovered_window_idx;
 
+    bool has_pointer;
     bool dragging;
     double start_x;
     double start_y;
     double curr_x;
     double curr_y;
+    char copied_hex[16];
 
     /* Freeform lasso points in logical (widget) coordinates */
     ScPoint *lasso_pts;
     size_t lasso_count;
     size_t lasso_cap;
 
+    bool region_select_only;
     bool finished;
     ScSnipCompletedFn on_completed;
+    ScRegionSelectedFn on_region_selected;
     ScSnipCancelledFn on_cancelled;
     ScSnipWindowRecaptureFn on_window_recapture;
     void *user_data;
@@ -99,6 +112,56 @@ static ScRect overlay_window_phys_rect(const ScOverlayCtx *ctx, int idx) {
         gdk_pixbuf_get_width(ctx->desktop_pixbuf),
         gdk_pixbuf_get_height(ctx->desktop_pixbuf)
     );
+}
+
+static void overlay_sample_pixel(
+    const ScOverlayCtx *ctx,
+    double lx,
+    double ly,
+    int *out_px_x,
+    int *out_px_y,
+    unsigned char *out_r,
+    unsigned char *out_g,
+    unsigned char *out_b
+) {
+    int pw = gdk_pixbuf_get_width(ctx->desktop_pixbuf);
+    int ph = gdk_pixbuf_get_height(ctx->desktop_pixbuf);
+    double sx = 1.0, sy = 1.0;
+    overlay_scale(ctx, &sx, &sy);
+    int px = (int)floor(lx * sx);
+    int py = (int)floor(ly * sy);
+    if (px < 0) px = 0;
+    if (py < 0) py = 0;
+    if (px >= pw) px = pw - 1;
+    if (py >= ph) py = ph - 1;
+
+    if (out_px_x) *out_px_x = px;
+    if (out_px_y) *out_px_y = py;
+
+    const guchar *pixels = gdk_pixbuf_get_pixels(ctx->desktop_pixbuf);
+    int rs = gdk_pixbuf_get_rowstride(ctx->desktop_pixbuf);
+    int nc = gdk_pixbuf_get_n_channels(ctx->desktop_pixbuf);
+    const guchar *p = pixels + py * rs + px * nc;
+    if (out_r) *out_r = p[0];
+    if (out_g) *out_g = p[1];
+    if (out_b) *out_b = p[2];
+}
+
+static void overlay_finish_with_region(ScOverlayCtx *ctx, ScRect local_phys) {
+    if (ctx->finished) return;
+    ctx->finished = true;
+    ScRect root_phys = {
+        local_phys.x + ctx->origin_x,
+        local_phys.y + ctx->origin_y,
+        local_phys.width,
+        local_phys.height
+    };
+    ScRegionSelectedFn cb = ctx->on_region_selected;
+    void *ud = ctx->user_data;
+    gtk_widget_destroy(ctx->window);
+    if (cb) {
+        cb(root_phys, ud);
+    }
 }
 
 static void overlay_finish_with_pixbuf(ScOverlayCtx *ctx, GdkPixbuf *result, ScSnipMode mode) {
@@ -173,6 +236,16 @@ static void on_mode_btn_clicked(GtkButton *btn, gpointer user_data) {
     overlay_sync_mode_buttons(ctx);
 
     if (ctx->mode == SC_MODE_FULLSCREEN) {
+        if (ctx->region_select_only) {
+            ScRect full = {
+                0,
+                0,
+                gdk_pixbuf_get_width(ctx->desktop_pixbuf),
+                gdk_pixbuf_get_height(ctx->desktop_pixbuf)
+            };
+            overlay_finish_with_region(ctx, full);
+            return;
+        }
         GdkPixbuf *copy = gdk_pixbuf_copy(ctx->desktop_pixbuf);
         overlay_finish_with_pixbuf(ctx, copy, SC_MODE_FULLSCREEN);
         return;
@@ -190,6 +263,17 @@ static gboolean on_overlay_key_press(GtkWidget *widget, GdkEventKey *event, gpoi
     ScOverlayCtx *ctx = (ScOverlayCtx *)user_data;
     if (event->keyval == GDK_KEY_Escape) {
         overlay_cancel(ctx);
+        return TRUE;
+    }
+    if ((event->keyval == GDK_KEY_c || event->keyval == GDK_KEY_C) && ctx->has_pointer) {
+        unsigned char r = 0, g = 0, b = 0;
+        overlay_sample_pixel(ctx, ctx->curr_x, ctx->curr_y, NULL, NULL, &r, &g, &b);
+        sc_format_hex_rgb(r, g, b, ctx->copied_hex, sizeof(ctx->copied_hex));
+        sc_copy_text_to_clipboard(ctx->copied_hex, NULL);
+        if (s_color_copied_cb) {
+            s_color_copied_cb(ctx->copied_hex, s_color_copied_ud);
+        }
+        gtk_widget_queue_draw(ctx->drawing_area);
         return TRUE;
     }
     return FALSE;
@@ -258,24 +342,24 @@ static gboolean on_overlay_button_press(GtkWidget *widget, GdkEventButton *event
 static gboolean on_overlay_motion(GtkWidget *widget, GdkEventMotion *event, gpointer user_data) {
     (void)widget;
     ScOverlayCtx *ctx = (ScOverlayCtx *)user_data;
+    ctx->has_pointer = true;
     ctx->curr_x = event->x;
     ctx->curr_y = event->y;
+    ctx->copied_hex[0] = '\0';
 
     if (ctx->mode == SC_MODE_WINDOW) {
         int found = overlay_find_window_at(ctx, event->x, event->y);
         if (found != ctx->hovered_window_idx) {
             ctx->hovered_window_idx = found;
-            gtk_widget_queue_draw(ctx->drawing_area);
         }
+        gtk_widget_queue_draw(ctx->drawing_area);
         return TRUE;
     }
 
-    if (ctx->dragging) {
-        if (ctx->mode == SC_MODE_FREEFORM) {
-            overlay_append_lasso(ctx, event->x, event->y);
-        }
-        gtk_widget_queue_draw(ctx->drawing_area);
+    if (ctx->dragging && ctx->mode == SC_MODE_FREEFORM) {
+        overlay_append_lasso(ctx, event->x, event->y);
     }
+    gtk_widget_queue_draw(ctx->drawing_area);
     return TRUE;
 }
 
@@ -336,6 +420,10 @@ static gboolean on_overlay_button_release(GtkWidget *widget, GdkEventButton *eve
         ScRect sel = sc_normalize_rect(ctx->start_x, ctx->start_y, ctx->curr_x, ctx->curr_y, lw, lh);
         if (sel.width >= 6 && sel.height >= 6) {
             ScRect phys = sc_scale_rect_to_pixbuf(sel, lw, lh, pw, ph);
+            if (ctx->region_select_only) {
+                overlay_finish_with_region(ctx, phys);
+                return TRUE;
+            }
             GdkPixbuf *cropped = overlay_copy_region(ctx, phys);
             if (cropped) {
                 overlay_finish_with_pixbuf(ctx, cropped, SC_MODE_RECTANGLE);
@@ -455,6 +543,122 @@ static gboolean on_overlay_draw(GtkWidget *widget, cairo_t *cr, gpointer user_da
         cairo_stroke(cr);
     }
 
+    /* Cursor-following 8x Pixel Loupe Magnifier HUD */
+    if (ctx->has_pointer && ctx->desktop_pixbuf) {
+        int px_x = 0, px_y = 0;
+        unsigned char sr = 0, sg = 0, sb = 0;
+        overlay_sample_pixel(ctx, ctx->curr_x, ctx->curr_y, &px_x, &px_y, &sr, &sg, &sb);
+
+        char hex[16];
+        sc_format_hex_rgb(sr, sg, sb, hex, sizeof(hex));
+
+        const int loupe_w = 184;
+        const int loupe_h = 178;
+        ScLoupeLayout lay = sc_compute_loupe_layout(ctx->curr_x, ctx->curr_y, w, h, loupe_w, loupe_h, 22);
+
+        cairo_save(cr);
+        /* Card background */
+        cairo_set_source_rgba(cr, 0.059, 0.090, 0.165, 0.94);
+        cairo_rectangle(cr, (double)lay.box_x, (double)lay.box_y, (double)lay.box_w, (double)lay.box_h);
+        cairo_fill(cr);
+
+        cairo_set_source_rgba(cr, 0.278, 0.333, 0.412, 0.95);
+        cairo_set_line_width(cr, 1.5);
+        cairo_rectangle(cr, lay.box_x + 0.5, lay.box_y + 0.5, lay.box_w - 1.0, lay.box_h - 1.0);
+        cairo_stroke(cr);
+
+        /* 8x nearest-neighbor zoom grid (19x12 physical pixels -> 152x96) */
+        const int grid_cols = 19;
+        const int grid_rows = 12;
+        const int cell = 8;
+        const int patch_x = lay.box_x + 16;
+        const int patch_y = lay.box_y + 10;
+        const int patch_w = grid_cols * cell;
+        const int patch_h = grid_rows * cell;
+
+        cairo_save(cr);
+        cairo_rectangle(cr, (double)patch_x, (double)patch_y, (double)patch_w, (double)patch_h);
+        cairo_clip(cr);
+
+        cairo_set_source_rgb(cr, 0.02, 0.03, 0.06);
+        cairo_paint(cr);
+
+        int src_x0 = px_x - grid_cols / 2;
+        int src_y0 = px_y - grid_rows / 2;
+        cairo_save(cr);
+        cairo_translate(cr, (double)patch_x, (double)patch_y);
+        cairo_scale(cr, (double)cell, (double)cell);
+        gdk_cairo_set_source_pixbuf(cr, ctx->desktop_pixbuf, (double)(-src_x0), (double)(-src_y0));
+        cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_NEAREST);
+        cairo_paint(cr);
+        cairo_restore(cr);
+
+        /* Subtle pixel grid */
+        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.12);
+        cairo_set_line_width(cr, 1.0);
+        for (int gx = 1; gx < grid_cols; ++gx) {
+            double lx = patch_x + gx * cell + 0.5;
+            cairo_move_to(cr, lx, (double)patch_y);
+            cairo_line_to(cr, lx, (double)(patch_y + patch_h));
+        }
+        for (int gy = 1; gy < grid_rows; ++gy) {
+            double ly = patch_y + gy * cell + 0.5;
+            cairo_move_to(cr, (double)patch_x, ly);
+            cairo_line_to(cr, (double)(patch_x + patch_w), ly);
+        }
+        cairo_stroke(cr);
+
+        /* Center reticle around sampled pixel */
+        int cx_cell = patch_x + (grid_cols / 2) * cell;
+        int cy_cell = patch_y + (grid_rows / 2) * cell;
+        cairo_set_source_rgb(cr, 0.22, 0.74, 0.97);
+        cairo_set_line_width(cr, 1.5);
+        cairo_rectangle(cr, cx_cell + 0.5, cy_cell + 0.5, (double)cell - 1.0, (double)cell - 1.0);
+        cairo_stroke(cr);
+        cairo_restore(cr);
+
+        cairo_set_source_rgba(cr, 0.39, 0.45, 0.55, 0.9);
+        cairo_set_line_width(cr, 1.0);
+        cairo_rectangle(cr, patch_x - 0.5, patch_y - 0.5, patch_w + 1.0, patch_h + 1.0);
+        cairo_stroke(cr);
+
+        /* Coordinate & dimension readout */
+        cairo_select_font_face(cr, "Monospace", CAIRO_FONT_SLANT_NORMAL, CAIRO_FONT_WEIGHT_BOLD);
+        cairo_set_font_size(cr, 11.0);
+        char coord_buf[64];
+        if (ctx->mode == SC_MODE_RECTANGLE && ctx->dragging && has_rect) {
+            ScRect phys = sc_scale_rect_to_pixbuf(sel, w, h, pw, ph);
+            snprintf(coord_buf, sizeof(coord_buf), "(%d,%d)  %dx%d", px_x, px_y, phys.width, phys.height);
+        } else {
+            snprintf(coord_buf, sizeof(coord_buf), "XY: %d, %d", px_x, px_y);
+        }
+        cairo_set_source_rgb(cr, 0.89, 0.91, 0.94);
+        cairo_move_to(cr, (double)patch_x, (double)(patch_y + patch_h + 18));
+        cairo_show_text(cr, coord_buf);
+
+        /* Color swatch + #RRGGBB + C copy hint */
+        int sw_y = patch_y + patch_h + 28;
+        cairo_set_source_rgb(cr, sr / 255.0, sg / 255.0, sb / 255.0);
+        cairo_rectangle(cr, (double)patch_x, (double)sw_y, 14.0, 14.0);
+        cairo_fill(cr);
+        cairo_set_source_rgb(cr, 0.94, 0.96, 0.98);
+        cairo_set_line_width(cr, 1.0);
+        cairo_rectangle(cr, (double)patch_x + 0.5, (double)sw_y + 0.5, 13.0, 13.0);
+        cairo_stroke(cr);
+
+        char hex_buf[48];
+        if (ctx->copied_hex[0] != '\0') {
+            snprintf(hex_buf, sizeof(hex_buf), "Copied %s", ctx->copied_hex);
+            cairo_set_source_rgb(cr, 0.29, 0.87, 0.50);
+        } else {
+            snprintf(hex_buf, sizeof(hex_buf), "%s  [C]", hex);
+            cairo_set_source_rgb(cr, 0.58, 0.77, 0.99);
+        }
+        cairo_move_to(cr, (double)(patch_x + 20), (double)(sw_y + 11));
+        cairo_show_text(cr, hex_buf);
+        cairo_restore(cr);
+    }
+
     return TRUE;
 }
 
@@ -501,14 +705,16 @@ static void overlay_logical_desktop_size(int pix_w, int pix_h, int *out_w, int *
     *out_h = any ? y2 - y1 : pix_h;
 }
 
-void sc_launch_capture_overlay(
+static void launch_overlay_internal(
     GdkPixbuf *desktop_pixbuf,
     int origin_x,
     int origin_y,
     ScSnipMode initial_mode,
     const ScWindowInfo *windows,
     size_t window_count,
+    bool region_select_only,
     ScSnipCompletedFn on_completed,
+    ScRegionSelectedFn on_region_selected,
     ScSnipCancelledFn on_cancelled,
     ScSnipWindowRecaptureFn on_window_recapture,
     void *user_data
@@ -519,9 +725,19 @@ void sc_launch_capture_overlay(
     }
 
     if (initial_mode == SC_MODE_FULLSCREEN) {
-        GdkPixbuf *copy = gdk_pixbuf_copy(desktop_pixbuf);
-        if (on_completed) on_completed(copy, SC_MODE_FULLSCREEN, user_data);
-        if (copy) g_object_unref(copy);
+        if (region_select_only) {
+            ScRect full = {
+                origin_x,
+                origin_y,
+                gdk_pixbuf_get_width(desktop_pixbuf),
+                gdk_pixbuf_get_height(desktop_pixbuf)
+            };
+            if (on_region_selected) on_region_selected(full, user_data);
+        } else {
+            GdkPixbuf *copy = gdk_pixbuf_copy(desktop_pixbuf);
+            if (on_completed) on_completed(copy, SC_MODE_FULLSCREEN, user_data);
+            if (copy) g_object_unref(copy);
+        }
         return;
     }
 
@@ -533,14 +749,16 @@ void sc_launch_capture_overlay(
     ctx->desktop_pixbuf = g_object_ref(desktop_pixbuf);
     ctx->origin_x = origin_x;
     ctx->origin_y = origin_y;
-    ctx->mode = initial_mode;
+    ctx->mode = region_select_only ? SC_MODE_RECTANGLE : initial_mode;
     ctx->hovered_window_idx = -1;
+    ctx->region_select_only = region_select_only;
     ctx->on_completed = on_completed;
+    ctx->on_region_selected = on_region_selected;
     ctx->on_cancelled = on_cancelled;
     ctx->on_window_recapture = on_window_recapture;
     ctx->user_data = user_data;
 
-    if (windows && window_count > 0) {
+    if (!region_select_only && windows && window_count > 0) {
         ctx->window_count = window_count > SC_MAX_WINDOWS ? SC_MAX_WINDOWS : window_count;
         memcpy(ctx->windows, windows, ctx->window_count * sizeof(ScWindowInfo));
     }
@@ -591,7 +809,12 @@ void sc_launch_capture_overlay(
         ctx->mode_btns[i] = b;
     }
 
-    if (ctx->window_count == 0) {
+    if (region_select_only) {
+        gtk_widget_set_no_show_all(ctx->mode_btns[SC_MODE_WINDOW], TRUE);
+        gtk_widget_set_no_show_all(ctx->mode_btns[SC_MODE_FREEFORM], TRUE);
+        gtk_widget_hide(ctx->mode_btns[SC_MODE_WINDOW]);
+        gtk_widget_hide(ctx->mode_btns[SC_MODE_FREEFORM]);
+    } else if (ctx->window_count == 0) {
         GtkWidget *win_btn = ctx->mode_btns[SC_MODE_WINDOW];
         if (on_window_recapture) {
             gtk_widget_set_tooltip_text(win_btn, "Pick a window with the desktop portal");
@@ -625,4 +848,57 @@ void sc_launch_capture_overlay(
         gdk_window_set_cursor(gdk_win, cross);
         if (cross) g_object_unref(cross);
     }
+}
+
+void sc_launch_capture_overlay(
+    GdkPixbuf *desktop_pixbuf,
+    int origin_x,
+    int origin_y,
+    ScSnipMode initial_mode,
+    const ScWindowInfo *windows,
+    size_t window_count,
+    ScSnipCompletedFn on_completed,
+    ScSnipCancelledFn on_cancelled,
+    ScSnipWindowRecaptureFn on_window_recapture,
+    void *user_data
+) {
+    launch_overlay_internal(
+        desktop_pixbuf,
+        origin_x,
+        origin_y,
+        initial_mode,
+        windows,
+        window_count,
+        false,
+        on_completed,
+        NULL,
+        on_cancelled,
+        on_window_recapture,
+        user_data
+    );
+}
+
+void sc_launch_region_overlay(
+    GdkPixbuf *desktop_pixbuf,
+    int origin_x,
+    int origin_y,
+    bool fullscreen_default,
+    ScRegionSelectedFn on_selected,
+    ScSnipCancelledFn on_cancelled,
+    void *user_data
+) {
+    launch_overlay_internal(
+        desktop_pixbuf,
+        origin_x,
+        origin_y,
+        fullscreen_default ? SC_MODE_FULLSCREEN : SC_MODE_RECTANGLE,
+        NULL,
+        0,
+        true,
+        NULL,
+        on_selected,
+        on_cancelled,
+        NULL,
+        user_data
+    );
 }

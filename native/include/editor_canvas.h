@@ -50,5 +50,12 @@ void sc_editor_cancel_crop(ScEditorCanvas *ed);
 
 /* Flatten base image and all annotations into a new exportable GdkPixbuf (caller unrefs) */
 GdkPixbuf *sc_editor_render_pixbuf(const ScEditorCanvas *ed);
+GdkPixbuf *sc_editor_render_unframed_pixbuf(const ScEditorCanvas *ed);
+
+void sc_editor_add_text_annotation(ScEditorCanvas *ed, double x, double y, const char *text);
+void sc_editor_add_step_annotation(ScEditorCanvas *ed, double x, double y);
+void sc_editor_add_redact_rects(ScEditorCanvas *ed, const ScRect *rects, size_t count);
+void sc_editor_set_beautify(ScEditorCanvas *ed, const ScBeautifyConfig *cfg);
+void sc_editor_get_beautify(const ScEditorCanvas *ed, ScBeautifyConfig *out_cfg);
 
 #endif /* SNIPCLIP_EDITOR_CANVAS_H */

@@ -8,21 +8,29 @@ import {
   Download,
   Eraser,
   EyeOff,
+  FileText,
   FolderOpen,
   Grid,
   Highlighter,
   Keyboard,
+  ListOrdered,
   Minus,
   MoreHorizontal,
   PenTool,
+  Pin,
   Plus,
+  QrCode,
   Redo2,
   RotateCcw,
   Ruler,
   Scissors,
+  Sparkles,
   Square,
+  SquareDot,
   Trash2,
+  Type,
   Undo2,
+  Video,
   X,
   ZoomIn,
   ZoomOut,
@@ -30,8 +38,13 @@ import {
 import {
   AnnotationOperation,
   AnnotationTool,
+  BeautifyConfig,
+  BeautifyStyle,
+  computeBeautifiedDimensions,
   computePolygonBounds,
   computeSnipWindowDimensions,
+  computeStepNumbers,
+  DEFAULT_BEAUTIFY_CONFIG,
   DEFAULT_CUSTOM_SHORTCUT,
   DetectedSessionResult,
   evaluateCaptureShortcut,
@@ -51,16 +64,36 @@ import {
   ShortcutBinding,
   SnipMode,
   snapPointToRuler,
+  textCalloutFontSize,
   validateRecordedShortcut,
 } from '../utils/snipEngine';
 import {
   DESKTOP_HEIGHT,
   DESKTOP_WIDTH,
   extractSubCanvas,
+  getSimulatedDesktopQrRegions,
+  getSimulatedDesktopTextRegions,
   renderSimulatedDebianDesktop,
   SIMULATED_WINDOWS,
   SimulatedWindow,
 } from '../utils/desktopScene';
+import {
+  createSimulatedRecordingBlob,
+  drawStepBadgeAnnotation,
+  drawTextAnnotation,
+  RecordFormat,
+  renderBeautifiedCanvas,
+} from '../utils/canvasEffects';
+import {
+  findSensitiveOcrRegions,
+  joinOcrWords,
+  OcrWordBox,
+  parseOcrTsv,
+  parseQrPayload,
+  QrScanResult,
+} from '../utils/ocrRedact';
+import { CaptureOverlay } from './CaptureOverlay';
+import { PinnedSnipCard, PinnedSnipState } from './PinnedSnipCard';
 
 interface SnipStudioProps {
   version: string;
@@ -123,9 +156,20 @@ function isPointInsideRulerState(pt: Point2D, ruler: RulerState): boolean {
 function drawAnnotationOnContext(
   ctx: CanvasRenderingContext2D,
   op: AnnotationOperation,
-  backingSource: HTMLCanvasElement
+  backingSource: HTMLCanvasElement,
+  stepNumbers?: Map<string, number>
 ): void {
   if (op.points.length === 0) return;
+
+  if (op.tool === AnnotationTool.Text) {
+    drawTextAnnotation(ctx, op);
+    return;
+  }
+
+  if (op.tool === AnnotationTool.Step) {
+    drawStepBadgeAnnotation(ctx, op, stepNumbers?.get(op.id) ?? 1);
+    return;
+  }
 
   ctx.save();
   if (op.tool === AnnotationTool.Highlighter) {
@@ -294,16 +338,38 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
   const [isSettingsOpen, setIsSettingsOpen] = useState<boolean>(false);
   const lastPrintScreenKeyDownAtRef = useRef<number>(0);
 
-  // Capture overlay interaction state
-  const [captureStart, setCaptureStart] = useState<Point2D | null>(null);
-  const [captureCurrent, setCaptureCurrent] = useState<Point2D | null>(null);
-  const [lassoPoints, setLassoPoints] = useState<Point2D[]>([]);
-  const [hoveredWindow, setHoveredWindow] = useState<SimulatedWindow | null>(null);
+  // Feature states: origin tracking, Text/Step, OCR, Beautify, QR, Pin, Autostart/Tray, Record
+  const [captureOrigin, setCaptureOrigin] = useState<Point2D | null>(null);
+  const [capturedFromDesktop, setCapturedFromDesktop] = useState<boolean>(false);
+
+  const [pendingTextAnchor, setPendingTextAnchor] = useState<Point2D | null>(null);
+  const [pendingTextValue, setPendingTextValue] = useState<string>('');
+
+  const [isTextActionsOpen, setIsTextActionsOpen] = useState<boolean>(false);
+  const [ocrFallbackStatus, setOcrFallbackStatus] = useState<string | null>(null);
+
+  const [beautify, setBeautify] = useState<BeautifyConfig>(DEFAULT_BEAUTIFY_CONFIG);
+  const [pinnedSnip, setPinnedSnip] = useState<PinnedSnipState | null>(null);
+
+  const [qrResult, setQrResult] = useState<QrScanResult | null>(null);
+  const [qrCopyStatus, setQrCopyStatus] = useState<string | null>(null);
+
+  const [autostartEnabled, setAutostartEnabled] = useState<boolean>(false);
+  const [trayIndicatorEnabled, setTrayIndicatorEnabled] = useState<boolean>(false);
+  const [isTrayMenuOpen, setIsTrayMenuOpen] = useState<boolean>(false);
+
+  const [workbenchMode, setWorkbenchMode] = useState<'snip' | 'record'>('snip');
+  const [recordFormat, setRecordFormat] = useState<RecordFormat>('mp4');
+  const [isRecordingScreen, setIsRecordingScreen] = useState<boolean>(false);
+  const [recordingSeconds, setRecordingSeconds] = useState<number>(0);
 
   const editorCanvasRef = useRef<HTMLCanvasElement | null>(null);
-  const captureCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const settingsContainerRef = useRef<HTMLDivElement | null>(null);
+  const textActionsContainerRef = useRef<HTMLDivElement | null>(null);
+  const textCalloutInputRef = useRef<HTMLInputElement | null>(null);
+
+  const stepNumbers = useMemo(() => computeStepNumbers(annotations), [annotations]);
 
   const simulatedDesktop = useMemo(() => {
     return renderSimulatedDebianDesktop(
@@ -338,6 +404,37 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
     return () => window.removeEventListener('mousedown', onPointerDownOutside);
   }, [isSettingsOpen]);
 
+  // Close text actions popover when clicking outside
+  useEffect(() => {
+    if (!isTextActionsOpen) return;
+    const onPointerDownOutside = (e: MouseEvent) => {
+      if (
+        textActionsContainerRef.current &&
+        !textActionsContainerRef.current.contains(e.target as Node)
+      ) {
+        setIsTextActionsOpen(false);
+      }
+    };
+    window.addEventListener('mousedown', onPointerDownOutside);
+    return () => window.removeEventListener('mousedown', onPointerDownOutside);
+  }, [isTextActionsOpen]);
+
+  // Focus inline text callout input when opened
+  useEffect(() => {
+    if (pendingTextAnchor) {
+      textCalloutInputRef.current?.focus();
+    }
+  }, [pendingTextAnchor]);
+
+  // Recording elapsed timer
+  useEffect(() => {
+    if (!isRecordingScreen) return;
+    const id = window.setInterval(() => {
+      setRecordingSeconds((prev) => prev + 1);
+    }, 1000);
+    return () => window.clearInterval(id);
+  }, [isRecordingScreen]);
+
   const handleLoadSampleWindow = useCallback(() => {
     const termWin = SIMULATED_WINDOWS[0];
     const sample = extractSubCanvas(
@@ -348,11 +445,17 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
       termWin.height
     );
     setBaseCanvas(sample);
+    setCaptureOrigin({ x: termWin.x, y: termWin.y });
+    setCapturedFromDesktop(true);
     setAnnotations([]);
     setActiveOp(null);
     setUndoStack([]);
     setRedoStack([]);
     setCropRect(null);
+    setPendingTextAnchor(null);
+    setQrResult(null);
+    setQrCopyStatus(null);
+    setOcrFallbackStatus(null);
     setZoom(1);
     setIsSettingsOpen(false);
     setStatusMessage(
@@ -362,11 +465,18 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
 
   const handleResetToLauncher = useCallback(() => {
     setBaseCanvas(null);
+    setCaptureOrigin(null);
+    setCapturedFromDesktop(false);
     setAnnotations([]);
     setActiveOp(null);
     setUndoStack([]);
     setRedoStack([]);
     setCropRect(null);
+    setPendingTextAnchor(null);
+    setQrResult(null);
+    setQrCopyStatus(null);
+    setOcrFallbackStatus(null);
+    setIsTextActionsOpen(false);
     setZoom(1);
     setIsCapturing(false);
     setIsSettingsOpen(false);
@@ -395,10 +505,14 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
       if (snipMode === SnipMode.Fullscreen) {
         const full = cloneCanvas(simulatedDesktop);
         setBaseCanvas(full);
+        setCaptureOrigin({ x: 0, y: 0 });
+        setCapturedFromDesktop(true);
         setAnnotations([]);
         setUndoStack([]);
         setRedoStack([]);
         setCropRect(null);
+        setQrResult(null);
+        setOcrFallbackStatus(null);
         setZoom(0.75);
         setStatusMessage(`Captured Fullscreen snip (${full.width} × ${full.height} px).`);
       } else {
@@ -482,11 +596,6 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
 
   const triggerSnipCapture = useCallback(
     (triggerSource?: string) => {
-      setCaptureStart(null);
-      setCaptureCurrent(null);
-      setLassoPoints([]);
-      setHoveredWindow(SIMULATED_WINDOWS[0]);
-
       const viaSuffix = triggerSource ? ` via ${triggerSource}` : '';
 
       if (delaySeconds > 0) {
@@ -498,10 +607,16 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
       if (snipMode === SnipMode.Fullscreen) {
         const full = cloneCanvas(simulatedDesktop);
         setBaseCanvas(full);
+        setCaptureOrigin({ x: 0, y: 0 });
+        setCapturedFromDesktop(true);
         setAnnotations([]);
         setUndoStack([]);
         setRedoStack([]);
         setCropRect(null);
+        setPendingTextAnchor(null);
+        setQrResult(null);
+        setQrCopyStatus(null);
+        setOcrFallbackStatus(null);
         setZoom(0.75);
         setStatusMessage(
           `Captured Fullscreen snip${viaSuffix} (${full.width} × ${full.height} px).`
@@ -510,6 +625,7 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
       }
 
       setIsSettingsOpen(false);
+      setIsTextActionsOpen(false);
       setIsCapturing(true);
       setStatusMessage(
         `Snipping active${viaSuffix} (${snipMode} mode) — select an area on the Debian desktop.`
@@ -518,7 +634,7 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
     [delaySeconds, snipMode, simulatedDesktop]
   );
 
-  const buildFlattenedCanvas = useCallback((): HTMLCanvasElement | null => {
+  const buildUnframedFlattenedCanvas = useCallback((): HTMLCanvasElement | null => {
     if (!baseCanvas) return null;
     const flat = cloneCanvas(baseCanvas);
     const ctx = flat.getContext('2d');
@@ -526,10 +642,224 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
     for (const op of annotations) {
       // Sample Pixelate blocks from the pristine baseCanvas (exactly like the live preview), not
       // from the partially inked `flat` copy, so exported/cropped pixels match what is on screen.
-      drawAnnotationOnContext(ctx, op, baseCanvas);
+      drawAnnotationOnContext(ctx, op, baseCanvas, stepNumbers);
     }
     return flat;
-  }, [baseCanvas, annotations]);
+  }, [baseCanvas, annotations, stepNumbers]);
+
+  const buildFlattenedCanvas = useCallback((): HTMLCanvasElement | null => {
+    const unframed = buildUnframedFlattenedCanvas();
+    if (!unframed) return null;
+    return beautify.enabled ? renderBeautifiedCanvas(unframed, beautify) : unframed;
+  }, [buildUnframedFlattenedCanvas, beautify]);
+
+  const extractOcrWords = useCallback((): OcrWordBox[] => {
+    if (!baseCanvas) return [];
+    const customTsv = baseCanvas.dataset?.ocrTsv;
+    if (customTsv) {
+      return parseOcrTsv(customTsv);
+    }
+    if (!capturedFromDesktop || !captureOrigin) {
+      return [];
+    }
+    const desktopRegions = getSimulatedDesktopTextRegions(
+      version,
+      sessionInfo.protocol,
+      sessionInfo.desktopEnvironment,
+      sessionInfo.captureDriver
+    );
+    const imgW = baseCanvas.width;
+    const imgH = baseCanvas.height;
+    const ox = captureOrigin.x;
+    const oy = captureOrigin.y;
+
+    const overlapping = desktopRegions.filter((r) => {
+      const rx = r.x - ox;
+      const ry = r.y - oy;
+      return rx + r.width > 0 && rx < imgW && ry + r.height > 0 && ry < imgH;
+    });
+    if (overlapping.length === 0) return [];
+
+    const tsvRows = ['level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext'];
+    overlapping.forEach((r, idx) => {
+      const left = Math.max(0, Math.round(r.x - ox));
+      const top = Math.max(0, Math.round(r.y - oy));
+      const width = Math.max(1, Math.min(imgW - left, Math.round(r.width)));
+      const height = Math.max(1, Math.min(imgH - top, Math.round(r.height)));
+      tsvRows.push(`5\t1\t1\t1\t${r.lineIndex + 1}\t${idx + 1}\t${left}\t${top}\t${width}\t${height}\t95\t${r.text}`);
+    });
+    return parseOcrTsv(tsvRows.join('\n'));
+  }, [
+    baseCanvas,
+    capturedFromDesktop,
+    captureOrigin,
+    version,
+    sessionInfo.protocol,
+    sessionInfo.desktopEnvironment,
+    sessionInfo.captureDriver,
+  ]);
+
+  const handleOcrCopyAllText = useCallback(async () => {
+    const words = extractOcrWords();
+    const joined = joinOcrWords(words);
+    if (!joined) {
+      setOcrFallbackStatus('No readable text detected in this snip.');
+      setStatusMessage('Text Actions: no text detected in current snip.');
+      return;
+    }
+
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(joined);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+
+    if (copied) {
+      setOcrFallbackStatus(`Copied ${joined.length} chars of text.`);
+      setStatusMessage(`Copied extracted OCR text (${joined.length} chars).`);
+    } else {
+      setOcrFallbackStatus(`Clipboard blocked — extracted text: ${joined}`);
+      setStatusMessage('Clipboard text copy is blocked — view extracted text in Text Actions.');
+    }
+  }, [extractOcrWords]);
+
+  const handleOcrAutoRedact = useCallback(() => {
+    if (!baseCanvas) return;
+    const words = extractOcrWords();
+    const matches = findSensitiveOcrRegions(words, baseCanvas.width, baseCanvas.height);
+    if (matches.length === 0) {
+      setOcrFallbackStatus('No sensitive emails, phones, IPs, or tokens detected.');
+      setStatusMessage('Auto-Redact: no sensitive patterns found.');
+      return;
+    }
+
+    pushUndoSnapshot();
+    const now = Date.now();
+    const redactOps: AnnotationOperation[] = matches.map((m, idx) => ({
+      id: `redact-${now}-${idx}`,
+      tool: AnnotationTool.Redact,
+      color: '#0f172a',
+      strokeWidth: 3,
+      points: [
+        { x: m.bounds.x, y: m.bounds.y },
+        { x: m.bounds.x + m.bounds.width, y: m.bounds.y + m.bounds.height },
+      ],
+    }));
+    setAnnotations((prev) => [...prev, ...redactOps]);
+    setOcrFallbackStatus(`Redacted ${matches.length} sensitive item(s).`);
+    setStatusMessage(`Auto-redacted ${matches.length} sensitive region(s) (Undo available).`);
+  }, [baseCanvas, extractOcrWords, pushUndoSnapshot]);
+
+  const handleScanQr = useCallback(() => {
+    if (!baseCanvas) return;
+    setQrCopyStatus(null);
+    const customQr = baseCanvas.dataset?.qrPayload;
+    if (customQr) {
+      const parsed = parseQrPayload(customQr);
+      setQrResult(parsed);
+      setStatusMessage(parsed.found ? `QR decoded: ${parsed.payload}` : 'No QR code detected in the current snip.');
+      return;
+    }
+
+    if (capturedFromDesktop && captureOrigin) {
+      const qrs = getSimulatedDesktopQrRegions(version);
+      const hit = qrs.find((q) => {
+        const rx = q.x - captureOrigin.x;
+        const ry = q.y - captureOrigin.y;
+        return rx + q.width > 0 && rx < baseCanvas.width && ry + q.height > 0 && ry < baseCanvas.height;
+      });
+      if (hit) {
+        const parsed = parseQrPayload(hit.payload);
+        setQrResult(parsed);
+        setStatusMessage(`QR decoded: ${parsed.payload}`);
+        return;
+      }
+    }
+
+    setQrResult({ found: false, payload: '', isUrl: false });
+    setStatusMessage('No QR code detected in the current snip.');
+  }, [baseCanvas, capturedFromDesktop, captureOrigin, version]);
+
+  const handleCopyQrPayload = useCallback(async () => {
+    if (!qrResult?.found || !qrResult.payload) return;
+    let copied = false;
+    try {
+      if (navigator.clipboard?.writeText) {
+        await navigator.clipboard.writeText(qrResult.payload);
+        copied = true;
+      }
+    } catch {
+      copied = false;
+    }
+
+    if (copied) {
+      setQrCopyStatus('Copied QR payload.');
+      setStatusMessage(`Copied QR payload (${qrResult.payload}).`);
+    } else {
+      setQrCopyStatus('Clipboard blocked — copy the decoded QR text manually.');
+      setStatusMessage('Clipboard text copy is blocked — copy decoded QR text manually.');
+    }
+  }, [qrResult]);
+
+  const handlePinSnip = useCallback(() => {
+    const flat = buildFlattenedCanvas();
+    if (!flat) return;
+    const dataUrl = flat.toDataURL('image/png');
+    setPinnedSnip({
+      id: `pin-${Date.now()}`,
+      dataUrl,
+      width: flat.width,
+      height: flat.height,
+      zoom: 0.75,
+      opacity: 95,
+      x: 24,
+      y: 88,
+    });
+    setStatusMessage(`Pinned reference snip (${flat.width} × ${flat.height} px) — Ctrl+P.`);
+  }, [buildFlattenedCanvas]);
+
+  const handleStartRecording = useCallback(() => {
+    setRecordingSeconds(0);
+    setIsRecordingScreen(true);
+    setStatusMessage(`Recording ${recordFormat.toUpperCase()} screen capture…`);
+  }, [recordFormat]);
+
+  const handleStopAndSaveRecording = useCallback(async () => {
+    setIsRecordingScreen(false);
+    const sourceCanvas = buildFlattenedCanvas() ?? simulatedDesktop;
+    const result = await createSimulatedRecordingBlob(sourceCanvas, recordFormat);
+    const filename = `snipclip-recording-${version}.${result.filenameExt}`;
+
+    let href = `data:${result.mimeType};charset=utf-8,${encodeURIComponent(
+      `SnipClip recording (${result.filenameExt})`
+    )}`;
+    let shouldRevoke = false;
+    if (typeof URL !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      try {
+        href = URL.createObjectURL(result.blob);
+        shouldRevoke = true;
+      } catch {
+        shouldRevoke = false;
+      }
+    }
+
+    const a = document.createElement('a');
+    a.href = href;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    if (shouldRevoke && typeof URL.revokeObjectURL === 'function') {
+      URL.revokeObjectURL(href);
+    }
+
+    setRecordingSeconds(0);
+    setStatusMessage(`Saved screen recording ${filename}.`);
+  }, [buildFlattenedCanvas, simulatedDesktop, recordFormat, version]);
 
   const handleCopySnip = useCallback(async () => {
     const flat = buildFlattenedCanvas();
@@ -627,18 +957,22 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
       }
 
       if (e.key === 'Escape') {
-        if (isCapturing) {
+        if (pendingTextAnchor) {
+          setPendingTextAnchor(null);
+          setPendingTextValue('');
+        } else if (isCapturing) {
           setIsCapturing(false);
-          setCaptureStart(null);
-          setCaptureCurrent(null);
-          setLassoPoints([]);
           setStatusMessage('Snip cancelled.');
         } else if (countdownLeft !== null) {
           setCountdownLeft(null);
           setStatusMessage('Delayed snip cancelled.');
+        } else if (isTextActionsOpen) {
+          setIsTextActionsOpen(false);
         } else if (isSettingsOpen) {
           setIsSettingsOpen(false);
           setShortcutError(null);
+        } else if (pinnedSnip) {
+          setPinnedSnip(null);
         } else if (tool === AnnotationTool.Crop) {
           setTool(AnnotationTool.Pen);
           setCropRect(null);
@@ -700,6 +1034,16 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
       ) {
         e.preventDefault();
         handleSaveImage();
+      } else if (
+        baseCanvas &&
+        !isCapturing &&
+        (e.ctrlKey || e.metaKey) &&
+        !e.shiftKey &&
+        !e.altKey &&
+        e.key.toLowerCase() === 'p'
+      ) {
+        e.preventDefault();
+        handlePinSnip();
       }
     };
 
@@ -734,6 +1078,9 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
     isCapturing,
     countdownLeft,
     isSettingsOpen,
+    isTextActionsOpen,
+    pendingTextAnchor,
+    pinnedSnip,
     tool,
     printScreenEnabled,
     customShortcut,
@@ -743,6 +1090,7 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
     handleRedo,
     handleCopySnip,
     handleSaveImage,
+    handlePinSnip,
   ]);
 
   // Render the main annotation editor canvas whenever state changes
@@ -752,6 +1100,105 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
 
     const imgW = baseCanvas.width;
     const imgH = baseCanvas.height;
+
+    const renderUnframedScene = (ctx: CanvasRenderingContext2D) => {
+      ctx.clearRect(0, 0, imgW, imgH);
+
+      // Subtle transparency checkerboard for freeform snips
+      const tile = 12;
+      for (let y = 0; y < imgH; y += tile) {
+        for (let x = 0; x < imgW; x += tile) {
+          ctx.fillStyle = ((x / tile + y / tile) & 1) === 0 ? '#ffffff' : '#f1f5f9';
+          ctx.fillRect(x, y, tile, tile);
+        }
+      }
+
+      ctx.drawImage(baseCanvas, 0, 0);
+
+      for (const op of annotations) {
+        drawAnnotationOnContext(ctx, op, baseCanvas, stepNumbers);
+      }
+      if (activeOp) {
+        drawAnnotationOnContext(ctx, activeOp, baseCanvas, stepNumbers);
+      }
+
+      // Ruler overlay
+      if (ruler.visible) {
+        ctx.save();
+        ctx.translate(ruler.x, ruler.y);
+        ctx.rotate((ruler.angleDeg * Math.PI) / 180);
+        const halfL = ruler.length / 2;
+        const halfT = ruler.halfThickness;
+
+        ctx.fillStyle = 'rgba(248, 250, 252, 0.9)';
+        ctx.strokeStyle = '#475569';
+        ctx.lineWidth = 1.5;
+        ctx.fillRect(-halfL, -halfT, ruler.length, halfT * 2);
+        ctx.strokeRect(-halfL, -halfT, ruler.length, halfT * 2);
+
+        ctx.strokeStyle = '#64748b';
+        ctx.lineWidth = 1;
+        for (let tx = -halfL + 10; tx <= halfL - 10; tx += 10) {
+          const tickLen = tx % 50 === 0 ? 11 : 5;
+          ctx.beginPath();
+          ctx.moveTo(tx, -halfT);
+          ctx.lineTo(tx, -halfT + tickLen);
+          ctx.moveTo(tx, halfT);
+          ctx.lineTo(tx, halfT - tickLen);
+          ctx.stroke();
+        }
+
+        ctx.fillStyle = '#0f172a';
+        ctx.font = '600 12px "JetBrains Mono", monospace';
+        ctx.textAlign = 'center';
+        ctx.textBaseline = 'middle';
+        const normalizedDeg = ((Math.round(ruler.angleDeg) % 180) + 180) % 180;
+        ctx.fillText(`Ruler · ${normalizedDeg}° (drag to move)`, 0, 0);
+        ctx.restore();
+      }
+
+      // Crop overlay
+      if (tool === AnnotationTool.Crop && cropRect) {
+        ctx.save();
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.52)';
+        ctx.fillRect(0, 0, imgW, cropRect.y);
+        ctx.fillRect(0, cropRect.y + cropRect.height, imgW, imgH - (cropRect.y + cropRect.height));
+        ctx.fillRect(0, cropRect.y, cropRect.x, cropRect.height);
+        ctx.fillRect(
+          cropRect.x + cropRect.width,
+          cropRect.y,
+          imgW - (cropRect.x + cropRect.width),
+          cropRect.height
+        );
+
+        ctx.strokeStyle = '#2563eb';
+        ctx.lineWidth = 2;
+        ctx.setLineDash([6, 4]);
+        ctx.strokeRect(cropRect.x, cropRect.y, cropRect.width, cropRect.height);
+        ctx.restore();
+      }
+    };
+
+    if (beautify.enabled) {
+      const unframed = document.createElement('canvas');
+      unframed.width = imgW;
+      unframed.height = imgH;
+      const uctx = unframed.getContext('2d');
+      if (uctx) {
+        renderUnframedScene(uctx);
+      }
+      const framed = renderBeautifiedCanvas(unframed, beautify);
+      canvas.width = Math.max(1, Math.round(framed.width * zoom));
+      canvas.height = Math.max(1, Math.round(framed.height * zoom));
+      const ctx = canvas.getContext('2d');
+      if (!ctx) return;
+      ctx.save();
+      ctx.scale(zoom, zoom);
+      ctx.drawImage(framed, 0, 0);
+      ctx.restore();
+      return;
+    }
+
     canvas.width = Math.max(1, Math.round(imgW * zoom));
     canvas.height = Math.max(1, Math.round(imgH * zoom));
     const ctx = canvas.getContext('2d');
@@ -759,84 +1206,9 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
 
     ctx.save();
     ctx.scale(zoom, zoom);
-    ctx.clearRect(0, 0, imgW, imgH);
-
-    // Subtle transparency checkerboard for freeform snips
-    const tile = 12;
-    for (let y = 0; y < imgH; y += tile) {
-      for (let x = 0; x < imgW; x += tile) {
-        ctx.fillStyle = ((x / tile + y / tile) & 1) === 0 ? '#ffffff' : '#f1f5f9';
-        ctx.fillRect(x, y, tile, tile);
-      }
-    }
-
-    ctx.drawImage(baseCanvas, 0, 0);
-
-    for (const op of annotations) {
-      drawAnnotationOnContext(ctx, op, baseCanvas);
-    }
-    if (activeOp) {
-      drawAnnotationOnContext(ctx, activeOp, baseCanvas);
-    }
-
-    // Ruler overlay
-    if (ruler.visible) {
-      ctx.save();
-      ctx.translate(ruler.x, ruler.y);
-      ctx.rotate((ruler.angleDeg * Math.PI) / 180);
-      const halfL = ruler.length / 2;
-      const halfT = ruler.halfThickness;
-
-      ctx.fillStyle = 'rgba(248, 250, 252, 0.9)';
-      ctx.strokeStyle = '#475569';
-      ctx.lineWidth = 1.5;
-      ctx.fillRect(-halfL, -halfT, ruler.length, halfT * 2);
-      ctx.strokeRect(-halfL, -halfT, ruler.length, halfT * 2);
-
-      ctx.strokeStyle = '#64748b';
-      ctx.lineWidth = 1;
-      for (let tx = -halfL + 10; tx <= halfL - 10; tx += 10) {
-        const tickLen = tx % 50 === 0 ? 11 : 5;
-        ctx.beginPath();
-        ctx.moveTo(tx, -halfT);
-        ctx.lineTo(tx, -halfT + tickLen);
-        ctx.moveTo(tx, halfT);
-        ctx.lineTo(tx, halfT - tickLen);
-        ctx.stroke();
-      }
-
-      ctx.fillStyle = '#0f172a';
-      ctx.font = '600 12px "JetBrains Mono", monospace';
-      ctx.textAlign = 'center';
-      ctx.textBaseline = 'middle';
-      const normalizedDeg = ((Math.round(ruler.angleDeg) % 180) + 180) % 180;
-      ctx.fillText(`Ruler · ${normalizedDeg}° (drag to move)`, 0, 0);
-      ctx.restore();
-    }
-
-    // Crop overlay
-    if (tool === AnnotationTool.Crop && cropRect) {
-      ctx.save();
-      ctx.fillStyle = 'rgba(15, 23, 42, 0.52)';
-      ctx.fillRect(0, 0, imgW, cropRect.y);
-      ctx.fillRect(0, cropRect.y + cropRect.height, imgW, imgH - (cropRect.y + cropRect.height));
-      ctx.fillRect(0, cropRect.y, cropRect.x, cropRect.height);
-      ctx.fillRect(
-        cropRect.x + cropRect.width,
-        cropRect.y,
-        imgW - (cropRect.x + cropRect.width),
-        cropRect.height
-      );
-
-      ctx.strokeStyle = '#2563eb';
-      ctx.lineWidth = 2;
-      ctx.setLineDash([6, 4]);
-      ctx.strokeRect(cropRect.x, cropRect.y, cropRect.width, cropRect.height);
-      ctx.restore();
-    }
-
+    renderUnframedScene(ctx);
     ctx.restore();
-  }, [baseCanvas, annotations, activeOp, ruler, tool, cropRect, zoom]);
+  }, [baseCanvas, annotations, activeOp, ruler, tool, cropRect, zoom, beautify, stepNumbers]);
 
   // Ctrl/Cmd + Wheel zooms the canvas (25%–400%); plain wheel over the ruler rotates it ±5°.
   // Registered natively with { passive: false } because React's onWheel is passive and cannot
@@ -854,9 +1226,12 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
       }
       const rect = canvas.getBoundingClientRect();
       if (rect.width === 0 || rect.height === 0) return;
+      const pad = beautify.enabled ? Math.round(Math.max(8, Math.min(160, beautify.padding))) : 0;
+      const fullW = baseCanvas.width + pad * 2;
+      const fullH = baseCanvas.height + pad * 2;
       const pt = {
-        x: ((e.clientX - rect.left) / rect.width) * baseCanvas.width,
-        y: ((e.clientY - rect.top) / rect.height) * baseCanvas.height,
+        x: ((e.clientX - rect.left) / rect.width) * fullW - pad,
+        y: ((e.clientY - rect.top) / rect.height) * fullH - pad,
       };
       if (isPointInsideRulerState(pt, ruler)) {
         e.preventDefault();
@@ -868,241 +1243,98 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
     };
     canvas.addEventListener('wheel', onWheel, { passive: false });
     return () => canvas.removeEventListener('wheel', onWheel);
-  }, [baseCanvas, isCapturing, ruler]);
-
-  // Render the capture overlay canvas when snipping is active
-  useEffect(() => {
-    if (!isCapturing) return;
-    const canvas = captureCanvasRef.current;
-    if (!canvas) return;
-
-    canvas.width = DESKTOP_WIDTH;
-    canvas.height = DESKTOP_HEIGHT;
-    const ctx = canvas.getContext('2d');
-    if (!ctx) return;
-
-    ctx.drawImage(simulatedDesktop, 0, 0);
-
-    // Dimmed overlay scrim
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.52)';
-    ctx.fillRect(0, 0, DESKTOP_WIDTH, DESKTOP_HEIGHT);
-
-    if (snipMode === SnipMode.Rectangle && captureStart && captureCurrent) {
-      const rect = normalizeRect(captureStart, captureCurrent, DESKTOP_WIDTH, DESKTOP_HEIGHT);
-      if (rect.width > 0 && rect.height > 0) {
-        ctx.drawImage(
-          simulatedDesktop,
-          rect.x,
-          rect.y,
-          rect.width,
-          rect.height,
-          rect.x,
-          rect.y,
-          rect.width,
-          rect.height
-        );
-        ctx.strokeStyle = '#38bdf8';
-        ctx.lineWidth = 2;
-        ctx.strokeRect(rect.x, rect.y, rect.width, rect.height);
-
-        const label = `${rect.width} × ${rect.height} px`;
-        ctx.font = '600 12px "JetBrains Mono", monospace';
-        const tw = ctx.measureText(label).width + 16;
-        const ly = Math.max(8, rect.y - 28);
-        ctx.fillStyle = '#0f172a';
-        ctx.fillRect(rect.x, ly, tw, 22);
-        ctx.fillStyle = '#f8fafc';
-        ctx.fillText(label, rect.x + 8, ly + 15);
-      }
-    } else if (snipMode === SnipMode.Window && hoveredWindow) {
-      ctx.drawImage(
-        simulatedDesktop,
-        hoveredWindow.x,
-        hoveredWindow.y,
-        hoveredWindow.width,
-        hoveredWindow.height,
-        hoveredWindow.x,
-        hoveredWindow.y,
-        hoveredWindow.width,
-        hoveredWindow.height
-      );
-      ctx.strokeStyle = '#38bdf8';
-      ctx.lineWidth = 2.5;
-      ctx.strokeRect(
-        hoveredWindow.x,
-        hoveredWindow.y,
-        hoveredWindow.width,
-        hoveredWindow.height
-      );
-    } else if (snipMode === SnipMode.Freeform && lassoPoints.length >= 2) {
-      ctx.save();
-      ctx.beginPath();
-      ctx.moveTo(lassoPoints[0].x, lassoPoints[0].y);
-      for (let i = 1; i < lassoPoints.length; i++) {
-        ctx.lineTo(lassoPoints[i].x, lassoPoints[i].y);
-      }
-      ctx.closePath();
-      ctx.clip();
-      ctx.drawImage(simulatedDesktop, 0, 0);
-      ctx.restore();
-
-      ctx.strokeStyle = '#38bdf8';
-      ctx.lineWidth = 2;
-      ctx.beginPath();
-      ctx.moveTo(lassoPoints[0].x, lassoPoints[0].y);
-      for (let i = 1; i < lassoPoints.length; i++) {
-        ctx.lineTo(lassoPoints[i].x, lassoPoints[i].y);
-      }
-      ctx.stroke();
-    }
-  }, [
-    isCapturing,
-    simulatedDesktop,
-    snipMode,
-    captureStart,
-    captureCurrent,
-    hoveredWindow,
-    lassoPoints,
-  ]);
+  }, [baseCanvas, isCapturing, ruler, beautify]);
 
   const startNewSnip = () => {
     triggerSnipCapture();
   };
 
-  const completeWindowCapture = (win: SimulatedWindow) => {
-    const captured = extractSubCanvas(simulatedDesktop, win.x, win.y, win.width, win.height);
+  const applyCapturedCanvas = (
+    captured: HTMLCanvasElement,
+    origin: Point2D,
+    nextZoom: number,
+    message: string
+  ) => {
     setBaseCanvas(captured);
+    setCaptureOrigin(origin);
+    setCapturedFromDesktop(true);
     setAnnotations([]);
+    setActiveOp(null);
     setUndoStack([]);
     setRedoStack([]);
     setCropRect(null);
-    setZoom(1);
+    setPendingTextAnchor(null);
+    setQrResult(null);
+    setQrCopyStatus(null);
+    setOcrFallbackStatus(null);
+    setZoom(nextZoom);
     setIsCapturing(false);
-    setStatusMessage(`Captured window "${win.title}" (${win.width} × ${win.height} px).`);
+    setStatusMessage(message);
   };
 
-  const getPointerCoordsInCanvas = (
-    e: React.PointerEvent<HTMLCanvasElement>,
-    canvas: HTMLCanvasElement
-  ): Point2D => {
-    const rect = canvas.getBoundingClientRect();
-    const scaleX = canvas.width / rect.width;
-    const scaleY = canvas.height / rect.height;
-    return {
-      x: (e.clientX - rect.left) * scaleX,
-      y: (e.clientY - rect.top) * scaleY,
-    };
+  const completeRectCapture = (rect: RectBounds) => {
+    const sub = extractSubCanvas(simulatedDesktop, rect.x, rect.y, rect.width, rect.height);
+    applyCapturedCanvas(
+      sub,
+      { x: rect.x, y: rect.y },
+      1,
+      `Captured rectangular snip (${rect.width} × ${rect.height} px).`
+    );
   };
 
-  // Capture overlay pointer handlers
-  const onCapturePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const canvas = captureCanvasRef.current;
-    if (!canvas) return;
-    const pt = getPointerCoordsInCanvas(e, canvas);
+  const completeWindowCapture = (win: SimulatedWindow) => {
+    const captured = extractSubCanvas(simulatedDesktop, win.x, win.y, win.width, win.height);
+    applyCapturedCanvas(
+      captured,
+      { x: win.x, y: win.y },
+      1,
+      `Captured window "${win.title}" (${win.width} × ${win.height} px).`
+    );
+  };
 
-    if (snipMode === SnipMode.Window) {
-      const hit = SIMULATED_WINDOWS.find(
-        (w) => pt.x >= w.x && pt.x <= w.x + w.width && pt.y >= w.y && pt.y <= w.y + w.height
+  const completeFullscreenCapture = () => {
+    const full = cloneCanvas(simulatedDesktop);
+    applyCapturedCanvas(
+      full,
+      { x: 0, y: 0 },
+      0.75,
+      `Captured Fullscreen snip (${full.width} × ${full.height} px).`
+    );
+  };
+
+  const completeFreeformCapture = (finalPts: Point2D[]) => {
+    const bounds = computePolygonBounds(finalPts, DESKTOP_WIDTH, DESKTOP_HEIGHT);
+    if (!bounds) return;
+    const out = document.createElement('canvas');
+    out.width = bounds.width;
+    out.height = bounds.height;
+    const ctx = out.getContext('2d');
+    if (ctx) {
+      ctx.beginPath();
+      ctx.moveTo(finalPts[0].x - bounds.x, finalPts[0].y - bounds.y);
+      for (let i = 1; i < finalPts.length; i++) {
+        ctx.lineTo(finalPts[i].x - bounds.x, finalPts[i].y - bounds.y);
+      }
+      ctx.closePath();
+      ctx.clip();
+      ctx.drawImage(
+        simulatedDesktop,
+        bounds.x,
+        bounds.y,
+        bounds.width,
+        bounds.height,
+        0,
+        0,
+        bounds.width,
+        bounds.height
       );
-      if (hit) {
-        completeWindowCapture(hit);
-      }
-      return;
     }
-
-    e.currentTarget.setPointerCapture(e.pointerId);
-    setCaptureStart(pt);
-    setCaptureCurrent(pt);
-    if (snipMode === SnipMode.Freeform) {
-      setLassoPoints([pt]);
-    }
-  };
-
-  const onCapturePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const canvas = captureCanvasRef.current;
-    if (!canvas) return;
-    const pt = getPointerCoordsInCanvas(e, canvas);
-
-    if (snipMode === SnipMode.Window) {
-      const hit =
-        SIMULATED_WINDOWS.find(
-          (w) => pt.x >= w.x && pt.x <= w.x + w.width && pt.y >= w.y && pt.y <= w.y + w.height
-        ) || null;
-      setHoveredWindow(hit);
-      return;
-    }
-
-    if (!captureStart) return;
-    setCaptureCurrent(pt);
-    if (snipMode === SnipMode.Freeform) {
-      setLassoPoints((prev) => [...prev, pt]);
-    }
-  };
-
-  const onCapturePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
-    const canvas = captureCanvasRef.current;
-    if (!canvas || !captureStart) return;
-    const pt = getPointerCoordsInCanvas(e, canvas);
-
-    if (snipMode === SnipMode.Rectangle) {
-      const rect = normalizeRect(captureStart, pt, DESKTOP_WIDTH, DESKTOP_HEIGHT);
-      setCaptureStart(null);
-      setCaptureCurrent(null);
-      if (rect.width >= 12 && rect.height >= 12) {
-        const sub = extractSubCanvas(simulatedDesktop, rect.x, rect.y, rect.width, rect.height);
-        setBaseCanvas(sub);
-        setAnnotations([]);
-        setUndoStack([]);
-        setRedoStack([]);
-        setCropRect(null);
-        setZoom(1);
-        setIsCapturing(false);
-        setStatusMessage(`Captured rectangular snip (${rect.width} × ${rect.height} px).`);
-      }
-      return;
-    }
-
-    if (snipMode === SnipMode.Freeform) {
-      const finalPts = [...lassoPoints, pt];
-      const bounds = computePolygonBounds(finalPts, DESKTOP_WIDTH, DESKTOP_HEIGHT);
-      setCaptureStart(null);
-      setCaptureCurrent(null);
-      setLassoPoints([]);
-      if (bounds) {
-        const out = document.createElement('canvas');
-        out.width = bounds.width;
-        out.height = bounds.height;
-        const ctx = out.getContext('2d');
-        if (ctx) {
-          ctx.beginPath();
-          ctx.moveTo(finalPts[0].x - bounds.x, finalPts[0].y - bounds.y);
-          for (let i = 1; i < finalPts.length; i++) {
-            ctx.lineTo(finalPts[i].x - bounds.x, finalPts[i].y - bounds.y);
-          }
-          ctx.closePath();
-          ctx.clip();
-          ctx.drawImage(
-            simulatedDesktop,
-            bounds.x,
-            bounds.y,
-            bounds.width,
-            bounds.height,
-            0,
-            0,
-            bounds.width,
-            bounds.height
-          );
-        }
-        setBaseCanvas(out);
-        setAnnotations([]);
-        setUndoStack([]);
-        setRedoStack([]);
-        setCropRect(null);
-        setZoom(1);
-        setIsCapturing(false);
-        setStatusMessage(`Captured freeform lasso snip (${bounds.width} × ${bounds.height} px).`);
-      }
-    }
+    applyCapturedCanvas(
+      out,
+      { x: bounds.x, y: bounds.y },
+      1,
+      `Captured freeform lasso snip (${bounds.width} × ${bounds.height} px).`
+    );
   };
 
   // Editor canvas pointer handlers
@@ -1116,10 +1348,43 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
     if (!baseCanvas || rect.width === 0 || rect.height === 0) {
       return { x: 0, y: 0 };
     }
+    const pad = beautify.enabled ? Math.round(Math.max(8, Math.min(160, beautify.padding))) : 0;
+    const fullW = baseCanvas.width + pad * 2;
+    const fullH = baseCanvas.height + pad * 2;
     return {
-      x: ((e.clientX - rect.left) / rect.width) * baseCanvas.width,
-      y: ((e.clientY - rect.top) / rect.height) * baseCanvas.height,
+      x: ((e.clientX - rect.left) / rect.width) * fullW - pad,
+      y: ((e.clientY - rect.top) / rect.height) * fullH - pad,
     };
+  };
+
+  const submitPendingTextCallout = () => {
+    const trimmed = pendingTextValue.trim();
+    if (!pendingTextAnchor || !trimmed) {
+      setPendingTextAnchor(null);
+      setPendingTextValue('');
+      return;
+    }
+    const fontSize = textCalloutFontSize(strokeWidth);
+    const estW = Math.max(24, Math.round(trimmed.length * fontSize * 0.62));
+    const estH = Math.max(18, Math.round(fontSize * 1.25));
+    pushUndoSnapshot();
+    setAnnotations((prev) => [
+      ...prev,
+      {
+        id: `op-${Date.now()}`,
+        tool: AnnotationTool.Text,
+        color: inkColor,
+        strokeWidth,
+        points: [
+          pendingTextAnchor,
+          { x: pendingTextAnchor.x + estW, y: pendingTextAnchor.y + estH },
+        ],
+        text: trimmed,
+      },
+    ]);
+    setPendingTextAnchor(null);
+    setPendingTextValue('');
+    setStatusMessage(`Added text callout "${trimmed}".`);
   };
 
   const onEditorPointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
@@ -1147,6 +1412,29 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
         setAnnotations((prev) => prev.filter((_, idx) => idx !== actualIdx));
         setStatusMessage('Erased stroke.');
       }
+      return;
+    }
+
+    if (tool === AnnotationTool.Step) {
+      pushUndoSnapshot();
+      const nextNum = stepNumbers.size + 1;
+      setAnnotations((prev) => [
+        ...prev,
+        {
+          id: `op-${Date.now()}`,
+          tool: AnnotationTool.Step,
+          color: inkColor,
+          strokeWidth,
+          points: [pt],
+        },
+      ]);
+      setStatusMessage(`Placed step badge #${nextNum}.`);
+      return;
+    }
+
+    if (tool === AnnotationTool.Text) {
+      setPendingTextAnchor(pt);
+      setPendingTextValue('');
       return;
     }
 
@@ -1241,7 +1529,7 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
       setStatusMessage('Select a crop region of at least 12 × 12 px.');
       return;
     }
-    const flattened = buildFlattenedCanvas();
+    const flattened = buildUnframedFlattenedCanvas();
     if (!flattened) return;
 
     pushUndoSnapshot();
@@ -1253,6 +1541,9 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
       cropRect.height
     );
     setBaseCanvas(cropped);
+    setCaptureOrigin((prev) =>
+      prev ? { x: prev.x + cropRect.x, y: prev.y + cropRect.y } : null
+    );
     setAnnotations([]);
     setCropRect(null);
     setTool(AnnotationTool.Pen);
@@ -1280,10 +1571,16 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
         if (ctx) {
           ctx.drawImage(img, 0, 0);
           setBaseCanvas(c);
+          setCaptureOrigin(null);
+          setCapturedFromDesktop(false);
           setAnnotations([]);
           setUndoStack([]);
           setRedoStack([]);
           setCropRect(null);
+          setPendingTextAnchor(null);
+          setQrResult(null);
+          setQrCopyStatus(null);
+          setOcrFallbackStatus(null);
           setZoom(1);
           setIsSettingsOpen(false);
           setStatusMessage(`Opened ${file.name} (${c.width} × ${c.height} px).`);
@@ -1297,9 +1594,13 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
 
   const widthPx = baseCanvas?.width ?? 0;
   const heightPx = baseCanvas?.height ?? 0;
+  const beautifiedDims = useMemo(
+    () => computeBeautifiedDimensions(widthPx, heightPx, beautify),
+    [widthPx, heightPx, beautify]
+  );
   const editorDims = useMemo(
-    () => computeSnipWindowDimensions(widthPx, heightPx, 1280, 820),
-    [widthPx, heightPx]
+    () => computeSnipWindowDimensions(beautifiedDims.width, beautifiedDims.height, 1280, 820),
+    [beautifiedDims.width, beautifiedDims.height]
   );
 
   const shortcutHint = printScreenEnabled
@@ -1437,6 +1738,61 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
             )}
         </div>
 
+        <div className="pt-2 border-t border-slate-100 space-y-2">
+          <label
+            htmlFor="autostart-bg-toggle"
+            className="flex items-center justify-between gap-2 text-slate-700 cursor-pointer select-none"
+          >
+            <span>Start in background at login</span>
+            <input
+              id="autostart-bg-toggle"
+              data-testid="autostart-toggle"
+              type="checkbox"
+              checked={autostartEnabled}
+              onChange={(e) => {
+                const enabled = e.target.checked;
+                setAutostartEnabled(enabled);
+                setStatusMessage(
+                  enabled
+                    ? 'Enabled XDG autostart (~/.config/autostart/snipclip.desktop).'
+                    : 'Removed XDG autostart desktop entry.'
+                );
+              }}
+              className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+            />
+          </label>
+          <div
+            data-testid="autostart-desktop-path"
+            className="text-[10px] font-mono text-slate-500 truncate"
+          >
+            ~/.config/autostart/snipclip.desktop ({autostartEnabled ? 'Exec=snipclip --background' : 'disabled'})
+          </div>
+
+          <label
+            htmlFor="sni-tray-toggle"
+            className="flex items-center justify-between gap-2 text-slate-700 cursor-pointer select-none"
+          >
+            <span>StatusNotifierItem tray indicator</span>
+            <input
+              id="sni-tray-toggle"
+              data-testid="tray-indicator-toggle"
+              type="checkbox"
+              checked={trayIndicatorEnabled}
+              onChange={(e) => {
+                const enabled = e.target.checked;
+                setTrayIndicatorEnabled(enabled);
+                if (!enabled) setIsTrayMenuOpen(false);
+                setStatusMessage(
+                  enabled
+                    ? 'GDBus StatusNotifierItem tray indicator active.'
+                    : 'StatusNotifierItem tray indicator hidden.'
+                );
+              }}
+              className="rounded border-slate-300 text-blue-600 focus:ring-blue-500 cursor-pointer"
+            />
+          </label>
+        </div>
+
         <div className="pt-2 border-t border-slate-100 font-mono tabular-nums text-[11px] text-slate-500">
           {shortcutError ? (
             <span role="alert" className="font-sans text-red-600 font-medium">
@@ -1452,6 +1808,150 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
           )}
         </div>
       </div>
+    </div>
+  );
+
+  const formattedRecordTimer = `${String(Math.floor(recordingSeconds / 60)).padStart(2, '0')}:${String(
+    recordingSeconds % 60
+  ).padStart(2, '0')}`;
+
+  const renderModeAndCaptureControls = (compact: boolean) => (
+    <div className="flex items-center gap-1.5 min-w-0">
+      {/* Compact Snip | Record Switch */}
+      <div
+        role="group"
+        aria-label="Capture or record mode"
+        className="inline-flex items-center p-0.5 bg-slate-100 border border-slate-200 rounded-md shrink-0"
+      >
+        <button
+          type="button"
+          data-testid="mode-toggle-snip"
+          aria-pressed={workbenchMode === 'snip'}
+          onClick={() => {
+            if (!isRecordingScreen) setWorkbenchMode('snip');
+          }}
+          className={`px-1.5 py-1 text-[11px] font-semibold rounded transition-colors cursor-pointer ${
+            workbenchMode === 'snip'
+              ? 'bg-white text-blue-700 shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          Snip
+        </button>
+        <button
+          type="button"
+          data-testid="mode-toggle-record"
+          aria-pressed={workbenchMode === 'record'}
+          onClick={() => setWorkbenchMode('record')}
+          className={`px-1.5 py-1 text-[11px] font-semibold rounded transition-colors cursor-pointer ${
+            workbenchMode === 'record'
+              ? 'bg-white text-rose-600 shadow-xs'
+              : 'text-slate-600 hover:text-slate-900'
+          }`}
+        >
+          Record
+        </button>
+      </div>
+
+      {workbenchMode === 'snip' ? (
+        <>
+          <button
+            type="button"
+            onClick={startNewSnip}
+            disabled={countdownLeft !== null}
+            title={`Start a new snip (${shortcutHint})`}
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-600 rounded-md hover:bg-blue-700 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+            <span>{countdownLeft !== null ? `${countdownLeft}s…` : 'New'}</span>
+          </button>
+
+          <label className="sr-only" htmlFor="snip-mode-select">
+            Snipping Mode
+          </label>
+          <select
+            id="snip-mode-select"
+            aria-label="Snipping Mode"
+            value={snipMode}
+            onChange={(e) => setSnipMode(e.target.value as SnipMode)}
+            className={`${
+              compact ? 'px-1.5' : 'px-2'
+            } py-1.5 text-xs font-medium text-slate-800 bg-slate-50 border border-slate-300 rounded-md hover:bg-slate-100 transition-colors cursor-pointer`}
+          >
+            <option value={SnipMode.Rectangle}>Rectangle</option>
+            <option value={SnipMode.Window}>Window</option>
+            <option value={SnipMode.Fullscreen}>Fullscreen</option>
+            <option value={SnipMode.Freeform}>Freeform</option>
+          </select>
+
+          <label className="sr-only" htmlFor="snip-delay-select">
+            Delay Timer
+          </label>
+          <select
+            id="snip-delay-select"
+            aria-label="Delay Timer"
+            value={delaySeconds}
+            onChange={(e) => setDelaySeconds(Number(e.target.value))}
+            className={`${
+              compact ? 'px-1.5' : 'px-2'
+            } py-1.5 text-xs font-medium text-slate-800 bg-slate-50 border border-slate-300 rounded-md hover:bg-slate-100 transition-colors cursor-pointer`}
+          >
+            <option value={0}>No delay</option>
+            <option value={3}>3s</option>
+            <option value={5}>5s</option>
+            <option value={10}>10s</option>
+          </select>
+        </>
+      ) : (
+        <>
+          <label className="sr-only" htmlFor="record-format-select">
+            Recording Format
+          </label>
+          <select
+            id="record-format-select"
+            data-testid="record-format-select"
+            aria-label="Recording Format"
+            disabled={isRecordingScreen}
+            value={recordFormat}
+            onChange={(e) => setRecordFormat(e.target.value as RecordFormat)}
+            className="px-2 py-1.5 text-xs font-mono font-medium text-slate-800 bg-slate-50 border border-slate-300 rounded-md hover:bg-slate-100 disabled:opacity-60 transition-colors cursor-pointer"
+          >
+            <option value="mp4">.mp4</option>
+            <option value="webm">.webm</option>
+            <option value="gif">.gif</option>
+          </select>
+
+          {!isRecordingScreen ? (
+            <button
+              type="button"
+              data-testid="start-record-button"
+              onClick={handleStartRecording}
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-rose-600 rounded-md hover:bg-rose-700 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+            >
+              <Video className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+              <span>Record</span>
+            </button>
+          ) : (
+            <div className="flex items-center gap-1.5">
+              <span
+                data-testid="recording-timer"
+                className="px-2 py-1 text-xs font-mono font-semibold text-rose-700 bg-rose-50 border border-rose-200 rounded-md tabular-nums"
+              >
+                {formattedRecordTimer}
+              </span>
+              <button
+                type="button"
+                data-testid="stop-record-button"
+                onClick={() => void handleStopAndSaveRecording()}
+                className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-slate-900 rounded-md hover:bg-slate-800 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <SquareDot className="w-3.5 h-3.5 text-rose-400 shrink-0" aria-hidden="true" />
+                <span>Stop &amp; Save</span>
+              </button>
+            </div>
+          )}
+        </>
+      )}
     </div>
   );
 
@@ -1480,113 +1980,101 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
             </p>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 font-mono tabular-nums">
+          <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 font-mono tabular-nums relative">
             <span>Version {version}</span>
             <span aria-hidden="true">·</span>
             <span>Session: {sessionInfo.protocol.toUpperCase()}</span>
             <span aria-hidden="true">·</span>
             <span>{sessionInfo.desktopEnvironment}</span>
+            {trayIndicatorEnabled && (
+              <div className="relative">
+                <button
+                  type="button"
+                  data-testid="tray-indicator-pill"
+                  aria-expanded={isTrayMenuOpen}
+                  onClick={() => setIsTrayMenuOpen((prev) => !prev)}
+                  className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full bg-slate-900 text-sky-300 text-[11px] font-semibold hover:bg-slate-800 transition-colors cursor-pointer"
+                >
+                  <Scissors className="w-3 h-3" aria-hidden="true" />
+                  <span>SNI Tray</span>
+                </button>
+                {isTrayMenuOpen && (
+                  <div
+                    data-testid="tray-indicator-menu"
+                    role="menu"
+                    aria-label="StatusNotifierItem tray menu"
+                    className="absolute right-0 top-full mt-1.5 w-44 rounded-lg bg-white border border-slate-200 shadow-xl py-1 z-40 font-sans text-xs text-slate-700"
+                  >
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="tray-action-new-snip"
+                      onClick={() => {
+                        setIsTrayMenuOpen(false);
+                        triggerSnipCapture('StatusNotifierItem');
+                      }}
+                      className="w-full text-left px-3 py-1.5 hover:bg-slate-100 cursor-pointer"
+                    >
+                      New Snip
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="tray-action-open-window"
+                      onClick={() => {
+                        setIsTrayMenuOpen(false);
+                        setIsCapturing(false);
+                        setStatusMessage('Restored SnipClip window from StatusNotifierItem tray.');
+                      }}
+                      className="w-full text-left px-3 py-1.5 hover:bg-slate-100 cursor-pointer"
+                    >
+                      Open Window
+                    </button>
+                    <button
+                      type="button"
+                      role="menuitem"
+                      data-testid="tray-action-quit"
+                      onClick={() => {
+                        setIsTrayMenuOpen(false);
+                        setTrayIndicatorEnabled(false);
+                        handleResetToLauncher();
+                        setStatusMessage('Quit background StatusNotifierItem tray session.');
+                      }}
+                      className="w-full text-left px-3 py-1.5 text-red-600 hover:bg-red-50 cursor-pointer"
+                    >
+                      Quit SnipClip
+                    </button>
+                  </div>
+                )}
+              </div>
+            )}
           </div>
         </div>
 
         {/* Subtle Desktop Workspace Stage */}
         <div className="rounded-2xl border border-slate-200/90 bg-gradient-to-b from-slate-100 to-slate-200/60 px-4 py-8 sm:px-8 sm:py-10">
           {isCapturing ? (
-            /* 1. Capture Overlay Mode */
-            <div className="max-w-[1120px] mx-auto bg-slate-900 border border-slate-800 rounded-xl shadow-xl p-4 flex flex-col items-center">
-              {/* Floating Windows 11 Capture Mode Switcher Pill */}
-              <div
-                role="toolbar"
-                aria-label="Live capture mode switcher"
-                className="mb-3 flex flex-wrap items-center gap-1 p-1.5 bg-slate-800 border border-slate-700 rounded-lg text-xs shadow-md"
-              >
-                {(
-                  [
-                    { mode: SnipMode.Rectangle, label: 'Rectangle' },
-                    { mode: SnipMode.Window, label: 'Window' },
-                    { mode: SnipMode.Fullscreen, label: 'Fullscreen' },
-                    { mode: SnipMode.Freeform, label: 'Freeform' },
-                  ] as const
-                ).map((item) => (
-                  <button
-                    key={item.mode}
-                    type="button"
-                    onClick={() => {
-                      if (item.mode === SnipMode.Fullscreen) {
-                        const full = cloneCanvas(simulatedDesktop);
-                        setBaseCanvas(full);
-                        setAnnotations([]);
-                        setUndoStack([]);
-                        setRedoStack([]);
-                        setCropRect(null);
-                        setZoom(0.75);
-                        setIsCapturing(false);
-                        setStatusMessage(
-                          `Captured Fullscreen snip (${full.width} × ${full.height} px).`
-                        );
-                      } else {
-                        setSnipMode(item.mode);
-                      }
-                    }}
-                    className={`px-3 py-1.5 font-semibold rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
-                      snipMode === item.mode
-                        ? 'bg-blue-600 text-white'
-                        : 'text-slate-300 hover:bg-slate-700 hover:text-white'
-                    }`}
-                  >
-                    {item.label}
-                  </button>
-                ))}
-                <button
-                  type="button"
-                  onClick={() => {
-                    setIsCapturing(false);
-                    setStatusMessage('Snip cancelled.');
-                  }}
-                  className="px-3 py-1.5 font-medium text-slate-300 hover:bg-slate-700 hover:text-white rounded-md whitespace-nowrap shrink-0 cursor-pointer"
-                >
-                  Cancel (Esc)
-                </button>
-              </div>
-
-              <p className="text-xs text-slate-300 mb-3 text-center">
-                {snipMode === SnipMode.Rectangle &&
-                  'Drag across any region of the simulated Debian desktop to capture a rectangular snip.'}
-                {snipMode === SnipMode.Window &&
-                  'Click any open Debian window below to snap-capture its exact window frame.'}
-                {snipMode === SnipMode.Freeform &&
-                  'Drag a freehand lasso loop around any part of the screen to clip a custom shape.'}
-              </p>
-
-              <div className="relative w-full max-w-[1120px]">
-                <canvas
-                  ref={captureCanvasRef}
-                  data-testid="capture-overlay-canvas"
-                  onPointerDown={onCapturePointerDown}
-                  onPointerMove={onCapturePointerMove}
-                  onPointerUp={onCapturePointerUp}
-                  className="w-full h-auto rounded-lg border border-slate-700 cursor-crosshair touch-none block"
-                />
-
-                {/* Accessible Window Buttons when in Window Snip Mode */}
-                {snipMode === SnipMode.Window && (
-                  <div className="mt-3 flex flex-wrap items-center justify-center gap-2">
-                    {SIMULATED_WINDOWS.map((win) => (
-                      <button
-                        key={win.id}
-                        type="button"
-                        onMouseEnter={() => setHoveredWindow(win)}
-                        onClick={() => completeWindowCapture(win)}
-                        className="px-3 py-1.5 text-xs font-medium text-slate-200 bg-slate-800 border border-slate-700 rounded-md hover:border-sky-400 hover:text-white transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                      >
-                        Capture Window: {win.title.split('—')[0].split(':')[0].trim()} ({win.width}×
-                        {win.height})
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </div>
-            </div>
+            /* 1. Capture Overlay Mode with 8x Pixel Loupe & #HEX Picker */
+            <CaptureOverlay
+              simulatedDesktop={simulatedDesktop}
+              snipMode={snipMode}
+              onChangeMode={setSnipMode}
+              onCancel={() => {
+                setIsCapturing(false);
+                setStatusMessage('Snip cancelled.');
+              }}
+              onCaptureRect={completeRectCapture}
+              onCaptureWindow={completeWindowCapture}
+              onCaptureFullscreen={completeFullscreenCapture}
+              onCaptureFreeform={completeFreeformCapture}
+              onColorCopied={(hex, succeeded) =>
+                setStatusMessage(
+                  succeeded
+                    ? `Copied pixel color ${hex} to clipboard.`
+                    : `Clipboard blocked — hovered pixel color is ${hex}.`
+                )
+              }
+            />
           ) : !baseCanvas ? (
             /* 2. Compact Microsoft Snipping Tool Launcher Mode (460 × 200 px) */
             <div
@@ -1618,51 +2106,8 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
               </div>
 
               {/* Compact Single-Row Windows 11 Command Bar (48px) */}
-              <div className="h-12 px-2.5 bg-white border-b border-slate-200 flex items-center justify-between gap-1.5">
-                <div className="flex items-center gap-1.5 min-w-0">
-                  <button
-                    type="button"
-                    onClick={startNewSnip}
-                    disabled={countdownLeft !== null}
-                    title={`Start a new snip (${shortcutHint})`}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-600 rounded-md hover:bg-blue-700 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    <span>{countdownLeft !== null ? `${countdownLeft}s…` : 'New'}</span>
-                  </button>
-
-                  <label className="sr-only" htmlFor="snip-mode-select">
-                    Snipping Mode
-                  </label>
-                  <select
-                    id="snip-mode-select"
-                    aria-label="Snipping Mode"
-                    value={snipMode}
-                    onChange={(e) => setSnipMode(e.target.value as SnipMode)}
-                    className="px-2 py-1.5 text-xs font-medium text-slate-800 bg-slate-50 border border-slate-300 rounded-md hover:bg-slate-100 transition-colors cursor-pointer"
-                  >
-                    <option value={SnipMode.Rectangle}>Rectangle</option>
-                    <option value={SnipMode.Window}>Window</option>
-                    <option value={SnipMode.Fullscreen}>Fullscreen</option>
-                    <option value={SnipMode.Freeform}>Freeform</option>
-                  </select>
-
-                  <label className="sr-only" htmlFor="snip-delay-select">
-                    Delay Timer
-                  </label>
-                  <select
-                    id="snip-delay-select"
-                    aria-label="Delay Timer"
-                    value={delaySeconds}
-                    onChange={(e) => setDelaySeconds(Number(e.target.value))}
-                    className="px-2 py-1.5 text-xs font-medium text-slate-800 bg-slate-50 border border-slate-300 rounded-md hover:bg-slate-100 transition-colors cursor-pointer"
-                  >
-                    <option value={0}>No delay</option>
-                    <option value={3}>3s</option>
-                    <option value={5}>5s</option>
-                    <option value={10}>10s</option>
-                  </select>
-                </div>
+              <div className="h-12 px-2 bg-white border-b border-slate-200 flex items-center justify-between gap-1">
+                {renderModeAndCaptureControls(true)}
 
                 <div ref={settingsContainerRef} className="relative flex items-center gap-1 shrink-0">
                   <button
@@ -1697,9 +2142,13 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
               {/* Compact Launcher Body (~118px -> 460 × 200 px total window frame) */}
               <div className="flex-1 min-h-[118px] px-4 py-3 flex flex-col items-center justify-center text-center bg-slate-50/70 rounded-b-xl">
                 <p className="text-xs font-medium text-slate-700">
-                  {countdownLeft !== null
-                    ? `Capturing ${snipMode} snip in ${countdownLeft}s… (Esc to cancel)`
-                    : "Press PrintScreen or click '+ New' to snip"}
+                  {isRecordingScreen
+                    ? `Recording ${recordFormat.toUpperCase()} (${formattedRecordTimer}) — click Stop & Save`
+                    : countdownLeft !== null
+                      ? `Capturing ${snipMode} snip in ${countdownLeft}s… (Esc to cancel)`
+                      : workbenchMode === 'record'
+                        ? `Choose .mp4, .webm, or .gif and click Record`
+                        : "Press PrintScreen or click '+ New' to snip"}
                 </p>
                 <button
                   type="button"
@@ -1754,51 +2203,8 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
 
               {/* Sleek Windows 11 Editor Command & Annotation Header */}
               <div className="flex flex-wrap items-center justify-between gap-1.5 px-2.5 py-2 bg-white border-b border-slate-200">
-                {/* Capture Controls */}
-                <div className="flex items-center gap-1.5">
-                  <button
-                    type="button"
-                    onClick={startNewSnip}
-                    disabled={countdownLeft !== null}
-                    title={`Start a new snip (${shortcutHint})`}
-                    className="inline-flex items-center gap-1 px-2.5 py-1.5 text-xs font-semibold text-white bg-blue-600 rounded-md hover:bg-blue-700 disabled:opacity-60 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
-                  >
-                    <Plus className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
-                    <span>{countdownLeft !== null ? `${countdownLeft}s…` : 'New'}</span>
-                  </button>
-
-                  <label className="sr-only" htmlFor="snip-mode-select">
-                    Snipping Mode
-                  </label>
-                  <select
-                    id="snip-mode-select"
-                    aria-label="Snipping Mode"
-                    value={snipMode}
-                    onChange={(e) => setSnipMode(e.target.value as SnipMode)}
-                    className="px-2 py-1.5 text-xs font-medium text-slate-800 bg-slate-50 border border-slate-300 rounded-md hover:bg-slate-100 transition-colors cursor-pointer"
-                  >
-                    <option value={SnipMode.Rectangle}>Rectangle</option>
-                    <option value={SnipMode.Window}>Window</option>
-                    <option value={SnipMode.Fullscreen}>Fullscreen</option>
-                    <option value={SnipMode.Freeform}>Freeform</option>
-                  </select>
-
-                  <label className="sr-only" htmlFor="snip-delay-select">
-                    Delay Timer
-                  </label>
-                  <select
-                    id="snip-delay-select"
-                    aria-label="Delay Timer"
-                    value={delaySeconds}
-                    onChange={(e) => setDelaySeconds(Number(e.target.value))}
-                    className="px-2 py-1.5 text-xs font-medium text-slate-800 bg-slate-50 border border-slate-300 rounded-md hover:bg-slate-100 transition-colors cursor-pointer"
-                  >
-                    <option value={0}>No delay</option>
-                    <option value={3}>3s</option>
-                    <option value={5}>5s</option>
-                    <option value={10}>10s</option>
-                  </select>
-                </div>
+                {/* Capture & Record Controls */}
+                {renderModeAndCaptureControls(false)}
 
                 {/* Annotation Tool Strip */}
                 <div
@@ -1815,16 +2221,24 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
                       { id: AnnotationTool.Ellipse, label: 'Ellipse', Icon: Circle },
                       { id: AnnotationTool.Line, label: 'Line', Icon: Minus },
                       { id: AnnotationTool.Arrow, label: 'Arrow', Icon: ArrowUpRight },
+                      { id: AnnotationTool.Text, label: 'Text', Icon: Type, testId: 'tool-text-button' },
+                      { id: AnnotationTool.Step, label: 'Step Badge', Icon: ListOrdered, testId: 'tool-step-button' },
                       { id: AnnotationTool.Redact, label: 'Redact', Icon: EyeOff },
                       { id: AnnotationTool.Pixelate, label: 'Pixelate', Icon: Grid },
                       { id: AnnotationTool.Crop, label: 'Crop', Icon: Crop },
-                    ] as const
-                  ).map(({ id, label, Icon }) => {
+                    ] as ReadonlyArray<{
+                      id: AnnotationTool;
+                      label: string;
+                      Icon: React.ComponentType<{ className?: string; 'aria-hidden'?: boolean }>;
+                      testId?: string;
+                    }>
+                  ).map(({ id, label, Icon, testId }) => {
                     const active = !isCapturing && tool === id;
                     return (
                       <button
                         key={id}
                         type="button"
+                        data-testid={testId}
                         title={label}
                         aria-label={label}
                         aria-pressed={active}
@@ -1835,7 +2249,7 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
                             : 'text-slate-600 hover:text-slate-900'
                         }`}
                       >
-                        <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                        <Icon className="w-3.5 h-3.5 shrink-0" aria-hidden={true} />
                       </button>
                     );
                   })}
@@ -1856,8 +2270,8 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
                   </button>
                 </div>
 
-                {/* History, Export, & Shortcut Popover Actions */}
-                <div ref={settingsContainerRef} className="relative flex items-center gap-1">
+                {/* History, OCR/QR/Pin, Export, & Shortcut Popover Actions */}
+                <div ref={settingsContainerRef} className="relative flex flex-wrap items-center gap-1">
                   <button
                     type="button"
                     aria-label="Undo"
@@ -1877,6 +2291,82 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
                     className="p-1.5 text-slate-700 bg-white border border-slate-200 rounded-md hover:bg-slate-50 disabled:opacity-40 transition-colors cursor-pointer"
                   >
                     <Redo2 className="w-3.5 h-3.5" aria-hidden="true" />
+                  </button>
+
+                  {/* Text Actions (Offline OCR + Auto-Redact) */}
+                  <div ref={textActionsContainerRef} className="relative">
+                    <button
+                      type="button"
+                      data-testid="text-actions-toggle"
+                      aria-expanded={isTextActionsOpen}
+                      title="Offline Text Actions (OCR Copy & Sensitive Auto-Redact)"
+                      onClick={() => setIsTextActionsOpen((prev) => !prev)}
+                      className={`inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium border rounded-md transition-colors whitespace-nowrap shrink-0 cursor-pointer ${
+                        isTextActionsOpen
+                          ? 'bg-blue-50 text-blue-700 border-blue-300'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-50'
+                      }`}
+                    >
+                      <FileText className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                      <span>Text Actions</span>
+                    </button>
+
+                    {isTextActionsOpen && (
+                      <div
+                        data-testid="text-actions-menu"
+                        role="dialog"
+                        aria-label="Offline Text Actions"
+                        className="absolute right-0 top-full mt-1.5 w-64 rounded-xl bg-white border border-slate-200 shadow-xl p-2.5 z-30 text-xs space-y-1.5"
+                      >
+                        <button
+                          type="button"
+                          data-testid="ocr-copy-all-button"
+                          onClick={() => void handleOcrCopyAllText()}
+                          className="w-full text-left px-2.5 py-1.5 rounded-md font-medium text-slate-800 hover:bg-slate-100 cursor-pointer"
+                        >
+                          Copy All Text
+                        </button>
+                        <button
+                          type="button"
+                          data-testid="ocr-auto-redact-button"
+                          onClick={handleOcrAutoRedact}
+                          className="w-full text-left px-2.5 py-1.5 rounded-md font-medium text-slate-800 hover:bg-slate-100 cursor-pointer"
+                        >
+                          Auto-Redact Sensitive Text
+                        </button>
+                        {ocrFallbackStatus && (
+                          <div
+                            data-testid="ocr-fallback-status"
+                            role="status"
+                            className="px-2 py-1.5 rounded bg-slate-50 border border-slate-200 text-[11px] text-slate-700 break-words"
+                          >
+                            {ocrFallbackStatus}
+                          </div>
+                        )}
+                      </div>
+                    )}
+                  </div>
+
+                  <button
+                    type="button"
+                    data-testid="scan-qr-button"
+                    title="Scan QR Code"
+                    onClick={handleScanQr}
+                    className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <QrCode className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Scan QR</span>
+                  </button>
+
+                  <button
+                    type="button"
+                    data-testid="pin-snip-button"
+                    title="Pin Always-on-Top (Ctrl+P)"
+                    onClick={handlePinSnip}
+                    className="inline-flex items-center gap-1 px-2 py-1.5 text-xs font-medium text-slate-800 bg-white border border-slate-300 rounded-md hover:bg-slate-50 transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+                  >
+                    <Pin className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+                    <span>Pin</span>
                   </button>
 
                   <button
@@ -1962,7 +2452,7 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
                 </div>
               </div>
 
-              {/* Compact Ink Style, Ruler Angle, & Zoom Sub-Strip */}
+              {/* Compact Ink Style, Beautify, Ruler Angle, & Zoom Sub-Strip */}
               <div className="flex flex-wrap items-center justify-between gap-2.5 px-3 py-1.5 bg-slate-50 border-b border-slate-200 text-xs">
                 <div className="flex flex-wrap items-center gap-3">
                   {/* Color Swatches */}
@@ -1999,6 +2489,60 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
                     <span className="font-mono tabular-nums text-slate-700 w-6">
                       {strokeWidth}px
                     </span>
+                  </div>
+
+                  {/* Beautify Presentation Frame Controls */}
+                  <div className="flex items-center gap-1.5 pl-2 border-l border-slate-200">
+                    <button
+                      type="button"
+                      data-testid="beautify-toggle-button"
+                      aria-pressed={beautify.enabled}
+                      onClick={() =>
+                        setBeautify((prev) => ({ ...prev, enabled: !prev.enabled }))
+                      }
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded border text-[11px] font-medium transition-colors cursor-pointer ${
+                        beautify.enabled
+                          ? 'bg-blue-600 text-white border-blue-600'
+                          : 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'
+                      }`}
+                    >
+                      <Sparkles className="w-3 h-3" aria-hidden="true" />
+                      <span>Beautify</span>
+                    </button>
+
+                    <select
+                      data-testid="beautify-style-select"
+                      aria-label="Beautify backdrop style"
+                      value={beautify.style}
+                      onChange={(e) =>
+                        setBeautify((prev) => ({
+                          ...prev,
+                          style: e.target.value as BeautifyStyle,
+                        }))
+                      }
+                      className="px-1.5 py-0.5 text-[11px] bg-white border border-slate-300 rounded text-slate-700 cursor-pointer"
+                    >
+                      <option value="ocean">Ocean</option>
+                      <option value="sunset">Sunset</option>
+                      <option value="slate">Slate</option>
+                      <option value="mint">Mint</option>
+                    </select>
+
+                    <input
+                      data-testid="beautify-padding-range"
+                      aria-label="Beautify padding"
+                      type="range"
+                      min={8}
+                      max={160}
+                      value={beautify.padding}
+                      onChange={(e) =>
+                        setBeautify((prev) => ({
+                          ...prev,
+                          padding: Number(e.target.value),
+                        }))
+                      }
+                      className="w-14 accent-blue-600 cursor-pointer"
+                    />
                   </div>
 
                   {/* Ruler Angle Controls when Ruler is active */}
@@ -2112,6 +2656,58 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
                 </div>
               )}
 
+              {/* Contextual QR Scan Result Bar */}
+              {qrResult && (
+                <div
+                  data-testid="qr-scan-result"
+                  className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 bg-emerald-50 border-b border-emerald-200 text-xs"
+                >
+                  <div className="flex items-center gap-2 min-w-0">
+                    <QrCode className="w-3.5 h-3.5 text-emerald-700 shrink-0" aria-hidden="true" />
+                    <span
+                      data-testid="qr-decoded-text"
+                      className="font-mono text-emerald-950 truncate"
+                    >
+                      {qrResult.found
+                        ? qrResult.payload
+                        : 'No QR code detected in the current snip.'}
+                    </span>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {qrResult.found && (
+                      <button
+                        type="button"
+                        data-testid="qr-copy-button"
+                        onClick={() => void handleCopyQrPayload()}
+                        className="px-2.5 py-1 font-semibold text-white bg-emerald-700 rounded hover:bg-emerald-800 transition-colors cursor-pointer"
+                      >
+                        Copy QR
+                      </button>
+                    )}
+                    {qrCopyStatus && (
+                      <span
+                        data-testid="qr-copy-fallback"
+                        role="status"
+                        className="text-[11px] text-emerald-900"
+                      >
+                        {qrCopyStatus}
+                      </span>
+                    )}
+                    <button
+                      type="button"
+                      aria-label="Dismiss QR result"
+                      onClick={() => {
+                        setQrResult(null);
+                        setQrCopyStatus(null);
+                      }}
+                      className="p-0.5 text-emerald-700 hover:text-emerald-950 cursor-pointer"
+                    >
+                      <X className="w-3.5 h-3.5" aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {/* Editor Canvas Viewport */}
               <div
                 style={{
@@ -2128,11 +2724,60 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
                     data-height={heightPx}
                     data-annotations={annotations.length}
                     data-zoom={zoom}
+                    data-beautify={beautify.enabled ? 'true' : 'false'}
                     onPointerDown={onEditorPointerDown}
                     onPointerMove={onEditorPointerMove}
                     onPointerUp={onEditorPointerUp}
                     className="max-w-none block cursor-crosshair touch-none"
                   />
+
+                  {pendingTextAnchor && (
+                    <div
+                      data-testid="text-callout-popover"
+                      role="dialog"
+                      aria-label="Add text callout"
+                      className="absolute left-3 top-3 z-20 flex items-center gap-1.5 p-2 rounded-lg bg-white border border-slate-300 shadow-xl text-xs"
+                    >
+                      <input
+                        ref={textCalloutInputRef}
+                        data-testid="text-callout-input"
+                        type="text"
+                        value={pendingTextValue}
+                        onChange={(e) => setPendingTextValue(e.target.value)}
+                        onKeyDown={(e) => {
+                          if (e.key === 'Enter') {
+                            e.preventDefault();
+                            submitPendingTextCallout();
+                          } else if (e.key === 'Escape') {
+                            e.preventDefault();
+                            setPendingTextAnchor(null);
+                            setPendingTextValue('');
+                          }
+                        }}
+                        placeholder="Type callout text…"
+                        className="px-2 py-1 text-xs border border-slate-300 rounded text-slate-900 w-44 focus:outline-2 focus:outline-blue-600"
+                      />
+                      <button
+                        type="button"
+                        data-testid="text-callout-submit"
+                        onClick={submitPendingTextCallout}
+                        className="px-2 py-1 font-semibold text-white bg-blue-600 rounded hover:bg-blue-700 cursor-pointer"
+                      >
+                        Add
+                      </button>
+                      <button
+                        type="button"
+                        data-testid="text-callout-cancel"
+                        onClick={() => {
+                          setPendingTextAnchor(null);
+                          setPendingTextValue('');
+                        }}
+                        className="px-2 py-1 font-medium text-slate-600 bg-slate-100 rounded hover:bg-slate-200 cursor-pointer"
+                      >
+                        Cancel
+                      </button>
+                    </div>
+                  )}
                 </div>
               </div>
 
@@ -2148,6 +2793,18 @@ export const SnipStudio: React.FC<SnipStudioProps> = ({
                 </div>
               </div>
             </div>
+          )}
+
+          {pinnedSnip && (
+            <PinnedSnipCard
+              pinned={pinnedSnip}
+              onUpdate={(updater) => setPinnedSnip((prev) => (prev ? updater(prev) : null))}
+              onCopy={handleCopySnip}
+              onClose={() => {
+                setPinnedSnip(null);
+                setStatusMessage('Unpinned floating reference card.');
+              }}
+            />
           )}
         </div>
       </div>

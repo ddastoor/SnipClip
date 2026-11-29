@@ -18,7 +18,12 @@ APP_SRCS := \
 	src/overlay.c \
 	src/editor_canvas.c \
 	src/config_store.c \
-	src/global_hotkey.c
+	src/global_hotkey.c \
+	src/ocr_redact.c \
+	src/autostart.c \
+	src/recorder.c \
+	src/pin_window.c \
+	src/tray_sni.c
 
 APP_HDRS := $(wildcard include/*.h)
 
@@ -27,7 +32,10 @@ TEST_SRCS := \
 	tests/test_native.c \
 	src/display_detect.c \
 	src/geometry.c \
-	src/config_store.c
+	src/config_store.c \
+	src/ocr_redact.c \
+	src/autostart.c \
+	src/recorder.c
 
 # Headless GTK 3 / Cairo editor canvas suite (run under xvfb-run)
 GTK_TEST_SRCS := \

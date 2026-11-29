@@ -12,6 +12,162 @@ export interface SimulatedWindow {
 export const DESKTOP_WIDTH = 1120;
 export const DESKTOP_HEIGHT = 620;
 
+export interface DesktopTextRegion {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  text: string;
+  lineIndex: number;
+}
+
+export interface DesktopQrRegion {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  payload: string;
+}
+
+const QR_MATRIX_9X9 = [
+  [1, 1, 1, 0, 1, 0, 1, 1, 1],
+  [1, 0, 1, 1, 0, 1, 1, 0, 1],
+  [1, 1, 1, 0, 1, 0, 1, 1, 1],
+  [0, 1, 0, 1, 0, 1, 0, 1, 0],
+  [1, 0, 1, 1, 1, 0, 1, 0, 1],
+  [0, 1, 0, 0, 1, 1, 0, 1, 0],
+  [1, 1, 1, 0, 1, 0, 1, 0, 1],
+  [1, 0, 1, 1, 0, 1, 0, 1, 0],
+  [1, 1, 1, 0, 1, 1, 1, 0, 1],
+];
+
+function drawSimulatedQrCode(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  size: number
+): void {
+  ctx.save();
+  ctx.fillStyle = '#ffffff';
+  ctx.fillRect(x, y, size, size);
+  ctx.strokeStyle = '#cbd5e1';
+  ctx.lineWidth = 1;
+  ctx.strokeRect(x, y, size, size);
+
+  const pad = 6;
+  const cell = Math.floor((size - pad * 2) / QR_MATRIX_9X9.length);
+  ctx.fillStyle = '#0f172a';
+  for (let row = 0; row < QR_MATRIX_9X9.length; row++) {
+    for (let col = 0; col < QR_MATRIX_9X9[row].length; col++) {
+      if (QR_MATRIX_9X9[row][col] === 1) {
+        ctx.fillRect(x + pad + col * cell, y + pad + row * cell, cell, cell);
+      }
+    }
+  }
+  ctx.restore();
+}
+
+export function getSimulatedDesktopQrRegions(version: string): DesktopQrRegion[] {
+  const winNotes = SIMULATED_WINDOWS[2];
+  return [
+    {
+      x: winNotes.x + winNotes.width - 104,
+      y: winNotes.y + 50,
+      width: 82,
+      height: 82,
+      payload: `https://github.com/ddastoor/SnipClip/releases/tag/v${version}`,
+    },
+  ];
+}
+
+export function getSimulatedDesktopTextRegions(
+  version: string,
+  protocol: DisplayProtocol,
+  desktopName: string,
+  captureDriver: string
+): DesktopTextRegion[] {
+  const winInstaller = SIMULATED_WINDOWS[0];
+  const winMonitor = SIMULATED_WINDOWS[1];
+  const winNotes = SIMULATED_WINDOWS[2];
+
+  const lines: Array<{ x: number; y: number; h: number; text: string }> = [
+    {
+      x: winInstaller.x + 90,
+      y: winInstaller.y + 68,
+      h: 18,
+      text: `SnipClip v${version}`,
+    },
+    {
+      x: winInstaller.x + 20,
+      y: winInstaller.y + 136,
+      h: 18,
+      text: `Status: Installed (${version}) — Ready in Utilities & Graphics Menus`,
+    },
+    {
+      x: winInstaller.x + 20,
+      y: winInstaller.y + 164,
+      h: 18,
+      text: `GUI Startup Auto-Detect: ${protocol.toUpperCase()} (${desktopName})`,
+    },
+    {
+      x: winInstaller.x + 20,
+      y: winInstaller.y + 192,
+      h: 18,
+      text: `Active Capture Pipeline: ${captureDriver.slice(0, 44)}`,
+    },
+    {
+      x: winInstaller.x + 20,
+      y: winInstaller.y + 220,
+      h: 18,
+      text: 'Capture Modes: Rectangle Window Fullscreen Freeform',
+    },
+    {
+      x: winInstaller.x + 20,
+      y: winInstaller.y + 248,
+      h: 18,
+      text: 'Shortcuts: PrintScreen Custom Keybind 0s / 3s / 5s / 10s Delay',
+    },
+    {
+      x: winInstaller.x + 20,
+      y: winInstaller.y + 276,
+      h: 18,
+      text: 'Support: secops@snipclip.dev Token: sk_live_9876543210abcdef 10.24.8.14',
+    },
+    {
+      x: winMonitor.x + 18,
+      y: winMonitor.y + 48,
+      h: 18,
+      text: 'Active Session Telemetry Debian GNU/Linux 12 (bookworm)',
+    },
+    {
+      x: winNotes.x + 18,
+      y: winNotes.y + 80,
+      h: 18,
+      text: `Package: snipclip Version: ${version} Architecture: amd64`,
+    },
+  ];
+
+  const regions: DesktopTextRegion[] = [];
+  lines.forEach((line, lineIndex) => {
+    const words = line.text.split(/\s+/).filter(Boolean);
+    let cursorX = line.x;
+    for (const word of words) {
+      const wordW = Math.max(14, word.length * 7);
+      regions.push({
+        x: cursorX,
+        y: line.y,
+        width: wordW,
+        height: line.h,
+        text: word,
+        lineIndex,
+      });
+      cursorX += wordW + 7;
+    }
+  });
+
+  return regions;
+}
+
 export const SIMULATED_WINDOWS: SimulatedWindow[] = [
   {
     id: 'win-terminal',
@@ -212,6 +368,10 @@ export function renderSimulatedDebianDesktop(
     ctx.fillText(line, winNotes.x + 18, winNotes.y + 94 + idx * 27);
   });
 
+  for (const qr of getSimulatedDesktopQrRegions(version)) {
+    drawSimulatedQrCode(ctx, qr.x, qr.y, qr.width);
+  }
+
   // Window 1 (Foreground): Graphical Software Center / Discover Window
   const winInstaller = {
     ...SIMULATED_WINDOWS[0],
@@ -250,12 +410,13 @@ export function renderSimulatedDebianDesktop(
     `Active Capture Pipeline: ${captureDriver.slice(0, 44)}`,
     'Capture Modes: Rectangle · Window · Fullscreen · Freeform',
     'Shortcuts: PrintScreen · Custom Keybind · 0s / 3s / 5s / 10s Delay',
+    'Support: secops@snipclip.dev · Token: sk_live_9876543210abcdef · 10.24.8.14',
   ];
 
   ctx.font = '500 12px "JetBrains Mono", monospace';
   guiDetails.forEach((line, idx) => {
     ctx.fillStyle = idx === 0 ? '#15803d' : '#334155';
-    ctx.fillText(line, winInstaller.x + 20, winInstaller.y + 156 + idx * 34);
+    ctx.fillText(line, winInstaller.x + 20, winInstaller.y + 150 + idx * 28);
   });
 
   return canvas;

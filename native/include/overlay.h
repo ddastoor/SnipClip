@@ -12,6 +12,8 @@ typedef void (*ScSnipCancelledFn)(void *user_data);
  * without enumerable windows (Wayland): the caller should run an interactive portal window
  * re-capture instead of silently grabbing the full desktop. */
 typedef void (*ScSnipWindowRecaptureFn)(void *user_data);
+typedef void (*ScColorCopiedFn)(const char *hex_color, void *user_data);
+typedef void (*ScRegionSelectedFn)(ScRect physical_region, void *user_data);
 
 /*
  * Launch the fullscreen capture overlay.
@@ -32,6 +34,18 @@ void sc_launch_capture_overlay(
     ScSnipCompletedFn on_completed,
     ScSnipCancelledFn on_cancelled,
     ScSnipWindowRecaptureFn on_window_recapture,
+    void *user_data
+);
+
+void sc_overlay_set_color_copied_callback(ScColorCopiedFn cb, void *user_data);
+
+void sc_launch_region_overlay(
+    GdkPixbuf *desktop_pixbuf,
+    int origin_x,
+    int origin_y,
+    bool fullscreen_default,
+    ScRegionSelectedFn on_selected,
+    ScSnipCancelledFn on_cancelled,
     void *user_data
 );
 

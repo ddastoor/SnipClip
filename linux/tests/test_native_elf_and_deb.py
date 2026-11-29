@@ -488,6 +488,233 @@ class NativeElfAndDebPackageTests(unittest.TestCase):
             # Exiting on its own before the deadline is only acceptable as a clean exit.
             self.assertEqual(rc, 0, f"SnipClip exited early (rc={rc}) on hotkey collision:\n{stderr}")
 
+    def test_recommends_has_optional_tools_and_depends_has_zero_new_libraries(self) -> None:
+        """Verify optional helpers live strictly in Recommends and Depends adds zero new libraries."""
+        control_text = (self.extract_dir / "DEBIAN" / "control").read_text(encoding="utf-8")
+        depends_line = ""
+        recommends_line = ""
+        for ln in control_text.splitlines():
+            if ln.startswith("Depends: "):
+                depends_line = ln[len("Depends: "):].strip()
+            elif ln.startswith("Recommends: "):
+                recommends_line = ln[len("Recommends: "):].strip()
+
+        self.assertTrue(depends_line, "Missing Depends header in DEBIAN/control")
+        self.assertTrue(recommends_line, "Missing Recommends header in DEBIAN/control")
+
+        expected_depends = [
+            "libc6 (>= 2.35)",
+            "libgtk-3-0t64 | libgtk-3-0",
+            "libglib2.0-0t64 | libglib2.0-0",
+            "libcairo2",
+            "libx11-6",
+        ]
+        actual_depends = [item.strip() for item in depends_line.split(",") if item.strip()]
+        self.assertEqual(actual_depends, expected_depends)
+
+        for forbidden in (
+            "tesseract",
+            "zbar",
+            "ffmpeg",
+            "wf-recorder",
+            "appindicator",
+            "ayatana",
+            "python",
+        ):
+            self.assertNotIn(forbidden, depends_line.lower())
+
+        for recommended in (
+            "xdg-desktop-portal",
+            "wl-clipboard",
+            "xclip",
+            "grim",
+            "desktop-file-utils",
+            "shared-mime-info",
+            "tesseract-ocr",
+            "zbar-tools",
+            "ffmpeg",
+            "wf-recorder",
+        ):
+            self.assertIn(recommended, recommends_line)
+
+        ldd_out = subprocess.check_output(["ldd", str(self.packaged_bin)], text=True).lower()
+        for forbidden_lib in ("appindicator", "ayatana", "tesseract", "zbar", "avcodec", "python"):
+            self.assertNotIn(forbidden_lib, ldd_out)
+
+        rel_info = json.loads(RELEASE_INFO_JSON.read_text(encoding="utf-8"))
+        self.assertEqual(rel_info["depends"], depends_line)
+        self.assertEqual(rel_info["recommends"], recommends_line)
+
+    def test_background_status_notifier_item_starts_and_exits_cleanly_without_watcher(self) -> None:
+        """Verify --background + StatusNotifierItem starts and exits cleanly with no StatusNotifierWatcher."""
+        xvfb = shutil.which("xvfb-run")
+        if not xvfb:
+            self.skipTest("xvfb-run not installed in minimal container")
+
+        import time
+
+        crash_codes = {
+            -signal.SIGABRT,
+            -signal.SIGSEGV,
+            -signal.SIGTRAP,
+            -signal.SIGBUS,
+            128 + signal.SIGABRT,
+            128 + signal.SIGSEGV,
+            128 + signal.SIGTRAP,
+        }
+
+        # Part A: --background with no D-Bus session and no StatusNotifierWatcher emits zero errors
+        no_dbus_driver = r"""
+import json, subprocess, sys, time
+proc = subprocess.Popen(
+    [sys.argv[1], "--background"],
+    stdin=subprocess.DEVNULL,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    text=True,
+)
+time.sleep(0.8)
+early_rc = proc.poll()
+if early_rc is None:
+    proc.terminate()
+    try:
+        rc = proc.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        rc = proc.wait()
+else:
+    rc = early_rc
+out, err = proc.communicate()
+print(json.dumps({"early_rc": early_rc, "rc": rc, "stderr": err[-4000:]}))
+"""
+        with tempfile.TemporaryDirectory() as home_dir:
+            env_no_dbus = dict(os.environ)
+            env_no_dbus.update(
+                {
+                    "HOME": home_dir,
+                    "XDG_CONFIG_HOME": str(Path(home_dir) / ".config"),
+                    "XDG_CACHE_HOME": str(Path(home_dir) / ".cache"),
+                    "DBUS_SESSION_BUS_ADDRESS": "unix:path=/nonexistent/snipclip_bus",
+                    "NO_AT_BRIDGE": "1",
+                }
+            )
+            res_no_dbus = subprocess.run(
+                [
+                    xvfb,
+                    "-a",
+                    "-s",
+                    "-screen 0 1920x1080x24",
+                    "python3",
+                    "-c",
+                    no_dbus_driver,
+                    str(self.packaged_bin),
+                ],
+                env=env_no_dbus,
+                capture_output=True,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(res_no_dbus.returncode, 0, f"--background driver failed:\n{res_no_dbus.stderr}")
+            json_lines = [ln for ln in res_no_dbus.stdout.splitlines() if ln.startswith("{")]
+            self.assertTrue(json_lines, f"No JSON from --background driver: {res_no_dbus.stdout!r}")
+            no_dbus_res = json.loads(json_lines[-1])
+            self.assertIsNone(
+                no_dbus_res["early_rc"],
+                f"snipclip --background exited prematurely (rc={no_dbus_res['early_rc']})",
+            )
+            self.assertNotIn(no_dbus_res["rc"], crash_codes, f"Crashed in --background:\n{no_dbus_res['stderr']}")
+            for bad_tok in ("StatusNotifierWatcher", "GDBus-Error", "GLib-GIO", "Gdk-ERROR", "CRITICAL"):
+                self.assertNotIn(bad_tok, no_dbus_res["stderr"], f"Unexpected stderr ({bad_tok}):\n{no_dbus_res['stderr']}")
+
+        # Part B: Isolated dbus-run-session (no StatusNotifierWatcher) verifies SNI menu + clean exit 0
+        dbus_run = shutil.which("dbus-run-session")
+        gdbus = shutil.which("gdbus")
+        if dbus_run and gdbus:
+            sni_driver = r"""
+import json, subprocess, sys, time
+proc = subprocess.Popen(
+    [sys.argv[1], "--background"],
+    stdin=subprocess.DEVNULL,
+    stdout=subprocess.PIPE,
+    stderr=subprocess.PIPE,
+    text=True,
+)
+sni_name = f"org.kde.StatusNotifierItem-{proc.pid}-1"
+found_sni = False
+layout_out = ""
+deadline = time.monotonic() + 3.0
+while time.monotonic() < deadline:
+    names = subprocess.check_output(
+        ["gdbus", "call", "--session", "--dest", "org.freedesktop.DBus",
+         "--object-path", "/org/freedesktop/DBus", "--method", "org.freedesktop.DBus.ListNames"],
+        text=True,
+    )
+    if sni_name in names:
+        found_sni = True
+        break
+    time.sleep(0.05)
+
+if found_sni:
+    layout_out = subprocess.check_output(
+        ["gdbus", "call", "--session", "--dest", sni_name,
+         "--object-path", "/MenuBar", "--method", "com.canonical.dbusmenu.GetLayout",
+         "--", "0", "-1", "[]"],
+        text=True,
+    )
+    subprocess.check_call(
+        ["gdbus", "call", "--session", "--dest", sni_name,
+         "--object-path", "/MenuBar", "--method", "com.canonical.dbusmenu.Event",
+         "--", "3", "clicked", "<0>", "0"],
+        stdout=subprocess.DEVNULL,
+    )
+    rc = proc.wait(timeout=5)
+else:
+    proc.terminate()
+    rc = proc.wait(timeout=5)
+out, err = proc.communicate()
+print(json.dumps({"found_sni": found_sni, "layout": layout_out, "rc": rc, "stderr": err[-4000:]}))
+"""
+            with tempfile.TemporaryDirectory() as home_dir:
+                env_dbus = dict(os.environ)
+                env_dbus.pop("DBUS_SESSION_BUS_ADDRESS", None)
+                env_dbus.update(
+                    {
+                        "HOME": home_dir,
+                        "XDG_CONFIG_HOME": str(Path(home_dir) / ".config"),
+                        "XDG_CACHE_HOME": str(Path(home_dir) / ".cache"),
+                        "NO_AT_BRIDGE": "1",
+                    }
+                )
+                res_proc = subprocess.run(
+                    [
+                        xvfb,
+                        "-a",
+                        "-s",
+                        "-screen 0 1920x1080x24",
+                        dbus_run,
+                        "--",
+                        "python3",
+                        "-c",
+                        sni_driver,
+                        str(self.packaged_bin),
+                    ],
+                    env=env_dbus,
+                    capture_output=True,
+                    text=True,
+                    timeout=30,
+                )
+            self.assertEqual(res_proc.returncode, 0, f"SNI dbus-run-session driver failed:\n{res_proc.stderr}")
+            json_lines = [ln for ln in res_proc.stdout.splitlines() if ln.startswith("{")]
+            self.assertTrue(json_lines, f"No JSON from SNI driver: {res_proc.stdout!r} {res_proc.stderr!r}")
+            sni_res = json.loads(json_lines[-1])
+            self.assertTrue(sni_res["found_sni"], "Expected org.kde.StatusNotifierItem D-Bus name")
+            self.assertIn("New Snip", sni_res["layout"])
+            self.assertIn("Open Window", sni_res["layout"])
+            self.assertIn("Quit SnipClip", sni_res["layout"])
+            self.assertEqual(sni_res["rc"], 0, f"Expected clean exit 0 from Quit SnipClip:\n{sni_res['stderr']}")
+            for bad_tok in ("StatusNotifierWatcher", "GDBus-Error", "GLib-GIO", "Gdk-ERROR", "CRITICAL"):
+                self.assertNotIn(bad_tok, sni_res["stderr"], f"Unexpected SNI stderr ({bad_tok}):\n{sni_res['stderr']}")
+
 
 if __name__ == "__main__":
     unittest.main()

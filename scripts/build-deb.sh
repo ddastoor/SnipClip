@@ -28,7 +28,7 @@ RELEASE_DATE_YMD="$(date -u +"%Y-%m-%d")"
 # Cross-distro runtime dependencies covering both pre-t64 (Debian 12, Ubuntu 22.04, Mint 21,
 # MX Linux 23, Zorin 17) and t64 (Debian 13+, Ubuntu 24.04/24.10/25.04, Mint 22, Pop!_OS 24.04, Kali)
 DEPENDS_LIST="libc6 (>= 2.35), libgtk-3-0t64 | libgtk-3-0, libglib2.0-0t64 | libglib2.0-0, libcairo2, libx11-6"
-RECOMMENDS_LIST="xdg-desktop-portal, xdg-desktop-portal-gtk | xdg-desktop-portal-kde | xdg-desktop-portal-gnome, wl-clipboard, xclip, grim, desktop-file-utils, shared-mime-info"
+RECOMMENDS_LIST="xdg-desktop-portal, xdg-desktop-portal-gtk | xdg-desktop-portal-kde | xdg-desktop-portal-gnome, wl-clipboard, xclip, grim, desktop-file-utils, shared-mime-info, tesseract-ocr, zbar-tools, ffmpeg, wf-recorder"
 
 # 1. Sync VERSION and native C header so compiled ELF binary matches GitHub .deb release 1:1
 printf "%s\n" "${CLEAN_VERSION}" > "${ROOT_DIR}/VERSION"

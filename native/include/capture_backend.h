@@ -35,4 +35,7 @@ size_t sc_enumerate_x11_windows(ScWindowInfo *out_windows, size_t max_windows);
 /* Copy GdkPixbuf to GtkClipboard and persist via non-blocking wl-copy / xclip daemon */
 bool sc_copy_pixbuf_to_clipboard(GdkPixbuf *pixbuf, const ScDisplaySession *session);
 
+/* Copy UTF-8 text to GtkClipboard and persist via non-blocking wl-copy / xclip daemon */
+bool sc_copy_text_to_clipboard(const char *text, const ScDisplaySession *session);
+
 #endif /* SNIPCLIP_CAPTURE_BACKEND_H */

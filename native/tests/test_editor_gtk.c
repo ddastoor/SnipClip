@@ -468,6 +468,369 @@ static void test_ruler_snap(void) {
     free_canvas(ed);
 }
 
+static bool any_nonwhite_in_box(GdkPixbuf *pb, int x1, int y1, int x2, int y2) {
+    for (int y = y1; y <= y2; ++y) {
+        for (int x = x1; x <= x2; ++x) {
+            if (!is_white(get_px(pb, x, y))) return true;
+        }
+    }
+    return false;
+}
+
+static void test_text_step_redact_and_beautify(void) {
+    ScEditorCanvas *ed = new_white_canvas();
+
+    /* Text callout: renders, undoes, redoes, and erases cleanly */
+    sc_editor_set_tool(ed, SC_TOOL_TEXT);
+    sc_editor_add_text_annotation(ed, 20.0, 20.0, "API");
+    GdkPixbuf *flat = sc_editor_render_pixbuf(ed);
+    CHECK(any_nonwhite_in_box(flat, 20, 20, 80, 50));
+    g_object_unref(flat);
+
+    sc_editor_undo(ed);
+    CHECK(is_white(render_px(ed, 30, 30)));
+    sc_editor_redo(ed);
+    flat = sc_editor_render_pixbuf(ed);
+    CHECK(any_nonwhite_in_box(flat, 20, 20, 80, 50));
+    g_object_unref(flat);
+
+    /* Step badges: single-click placement + consistent renumbering across eraser/undo */
+    sc_editor_set_tool(ed, SC_TOOL_STEP);
+    GtkWidget *w = sc_editor_canvas_widget(ed);
+    CHECK(emit_button(w, GDK_BUTTON_PRESS, 40, 100));
+    emit_button(w, GDK_BUTTON_RELEASE, 40, 100);
+    CHECK(emit_button(w, GDK_BUTTON_PRESS, 120, 100));
+    emit_button(w, GDK_BUTTON_RELEASE, 120, 100);
+    CHECK(is_strong_red(render_px(ed, 48, 100)));
+    CHECK(is_strong_red(render_px(ed, 128, 100)));
+
+    /* Erase step 1, verify step 2 remains and clear_ink clears all */
+    sc_editor_set_tool(ed, SC_TOOL_ERASER);
+    CHECK(emit_button(w, GDK_BUTTON_PRESS, 40, 100));
+    emit_button(w, GDK_BUTTON_RELEASE, 40, 100);
+    CHECK(is_white(render_px(ed, 48, 100)));
+    CHECK(is_strong_red(render_px(ed, 128, 100)));
+
+    /* Auto-redact rectangles: atomic single-step undo */
+    ScRect redacts[2] = { { 10, 120, 40, 15 }, { 80, 120, 50, 15 } };
+    sc_editor_add_redact_rects(ed, redacts, 2);
+    Px rd1 = render_px(ed, 20, 127);
+    Px rd2 = render_px(ed, 100, 127);
+    CHECK(rd1.r <= 30 && rd1.a == 255);
+    CHECK(rd2.r <= 30 && rd2.a == 255);
+    sc_editor_undo(ed);
+    CHECK(is_white(render_px(ed, 20, 127)));
+    CHECK(is_white(render_px(ed, 100, 127)));
+
+    /* Beautify frame: expands exported dimensions without altering base dimensions or Crop */
+    ScBeautifyConfig bcfg;
+    sc_beautify_init_defaults(&bcfg);
+    bcfg.enabled = true;
+    bcfg.padding = 24;
+    bcfg.style = SC_BEAUTIFY_SUNSET;
+    sc_editor_set_beautify(ed, &bcfg);
+    int base_w = 0, base_h = 0;
+    sc_editor_get_dimensions(ed, &base_w, &base_h);
+    CHECK(base_w == IMG_W && base_h == IMG_H);
+
+    GdkPixbuf *beautified = sc_editor_render_pixbuf(ed);
+    CHECK(gdk_pixbuf_get_width(beautified) == IMG_W + 48);
+    CHECK(gdk_pixbuf_get_height(beautified) == IMG_H + 48);
+    g_object_unref(beautified);
+
+    GdkPixbuf *unframed = sc_editor_render_unframed_pixbuf(ed);
+    CHECK(gdk_pixbuf_get_width(unframed) == IMG_W);
+    CHECK(gdk_pixbuf_get_height(unframed) == IMG_H);
+    g_object_unref(unframed);
+
+    /* Crop operates on unframed coordinates (with pointer offset compensation) and never corrupts image */
+    sc_editor_set_tool(ed, SC_TOOL_CROP);
+    drag(ed, 10 + 24, 10 + 24, 110 + 24, 90 + 24);
+    sc_editor_apply_crop(ed);
+    sc_editor_get_dimensions(ed, &base_w, &base_h);
+    CHECK(base_w == 100 && base_h == 80);
+
+    free_canvas(ed);
+}
+
+static bool regions_equal(GdkPixbuf *a, GdkPixbuf *b, int x, int y, int w, int h) {
+    if (!a || !b) return false;
+    if (x < 0 || y < 0 ||
+        x + w > gdk_pixbuf_get_width(a) || y + h > gdk_pixbuf_get_height(a) ||
+        x + w > gdk_pixbuf_get_width(b) || y + h > gdk_pixbuf_get_height(b)) {
+        return false;
+    }
+    for (int row = 0; row < h; ++row) {
+        for (int col = 0; col < w; ++col) {
+            Px pa = get_px(a, x + col, y + row);
+            Px pb = get_px(b, x + col, y + row);
+            if (pa.r != pb.r || pa.g != pb.g || pa.b != pb.b || pa.a != pb.a) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+static int count_nonwhite_in_box(GdkPixbuf *pb, int x1, int y1, int x2, int y2) {
+    int count = 0;
+    for (int y = y1; y <= y2; ++y) {
+        for (int x = x1; x <= x2; ++x) {
+            if (!is_white(get_px(pb, x, y))) {
+                count++;
+            }
+        }
+    }
+    return count;
+}
+
+static void check_png_and_jpeg_exportable(GdkPixbuf *pb) {
+    CHECK(pb != NULL);
+    gchar *png_buf = NULL;
+    gsize png_len = 0;
+    GError *err = NULL;
+    CHECK(gdk_pixbuf_save_to_buffer(pb, &png_buf, &png_len, "png", &err, NULL));
+    CHECK(err == NULL && png_buf != NULL && png_len > 8);
+    g_free(png_buf);
+
+    GdkPixbuf *rgb_src = pb;
+    GdkPixbuf *owned_rgb = NULL;
+    if (gdk_pixbuf_get_has_alpha(pb)) {
+        int w = gdk_pixbuf_get_width(pb);
+        int h = gdk_pixbuf_get_height(pb);
+        owned_rgb = gdk_pixbuf_new(GDK_COLORSPACE_RGB, FALSE, 8, w, h);
+        CHECK(owned_rgb != NULL);
+        gdk_pixbuf_fill(owned_rgb, 0xffffffffu);
+        gdk_pixbuf_composite(
+            pb, owned_rgb, 0, 0, w, h, 0.0, 0.0, 1.0, 1.0, GDK_INTERP_NEAREST, 255
+        );
+        rgb_src = owned_rgb;
+    }
+    gchar *jpg_buf = NULL;
+    gsize jpg_len = 0;
+    CHECK(gdk_pixbuf_save_to_buffer(rgb_src, &jpg_buf, &jpg_len, "jpeg", &err, "quality", "92", NULL));
+    CHECK(err == NULL && jpg_buf != NULL && jpg_len > 8);
+    g_free(jpg_buf);
+    if (owned_rgb) g_object_unref(owned_rgb);
+}
+
+static void test_features_text_step_beautify_crop_export_parity(void) {
+    /* 1. SC_TOOL_TEXT: ink color, stroke-width font scaling, Eraser hit-test, Undo/Redo, Crop/Export */
+    ScEditorCanvas *ed = new_white_canvas();
+    GdkRGBA blue = { 0.0, 0.0, 1.0, 1.0 };
+    sc_editor_set_color_rgba(ed, &blue);
+    sc_editor_set_stroke_width(ed, 2.0);
+    sc_editor_set_tool(ed, SC_TOOL_TEXT);
+    sc_editor_add_text_annotation(ed, 20.0, 20.0, "Hi");
+    GdkPixbuf *small_txt = sc_editor_render_pixbuf(ed);
+    int small_count = count_nonwhite_in_box(small_txt, 15, 15, 180, 90);
+    CHECK(small_count > 10);
+    bool saw_blue = false;
+    for (int y = 15; y <= 60 && !saw_blue; ++y) {
+        for (int x = 15; x <= 90; ++x) {
+            Px p = get_px(small_txt, x, y);
+            if (p.b > p.r + 40 && p.b > p.g + 20) {
+                saw_blue = true;
+                break;
+            }
+        }
+    }
+    CHECK(saw_blue);
+    g_object_unref(small_txt);
+
+    ScEditorCanvas *ed_big = new_white_canvas();
+    sc_editor_set_color_rgba(ed_big, &blue);
+    sc_editor_set_stroke_width(ed_big, 12.0);
+    sc_editor_set_tool(ed_big, SC_TOOL_TEXT);
+    sc_editor_add_text_annotation(ed_big, 20.0, 20.0, "Hi");
+    GdkPixbuf *big_txt = sc_editor_render_pixbuf(ed_big);
+    int big_count = count_nonwhite_in_box(big_txt, 15, 15, 180, 90);
+    CHECK(big_count > small_count);
+    g_object_unref(big_txt);
+    free_canvas(ed_big);
+
+    /* Eraser removes SC_TOOL_TEXT; Undo/Redo and Crop/Export preserve flattened text */
+    sc_editor_set_tool(ed, SC_TOOL_ERASER);
+    GtkWidget *w = sc_editor_canvas_widget(ed);
+    CHECK(emit_button(w, GDK_BUTTON_PRESS, 30, 30));
+    emit_button(w, GDK_BUTTON_RELEASE, 30, 30);
+    GdkPixbuf *erased_pb = sc_editor_render_pixbuf(ed);
+    CHECK(!any_nonwhite_in_box(erased_pb, 15, 15, 120, 60));
+    g_object_unref(erased_pb);
+
+    sc_editor_undo(ed);
+    GdkPixbuf *restored_pb = sc_editor_render_pixbuf(ed);
+    CHECK(any_nonwhite_in_box(restored_pb, 15, 15, 120, 60));
+    g_object_unref(restored_pb);
+    sc_editor_redo(ed);
+    erased_pb = sc_editor_render_pixbuf(ed);
+    CHECK(!any_nonwhite_in_box(erased_pb, 15, 15, 120, 60));
+    g_object_unref(erased_pb);
+    sc_editor_undo(ed);
+
+    sc_editor_set_tool(ed, SC_TOOL_CROP);
+    drag(ed, 10, 10, 120, 110);
+    sc_editor_apply_crop(ed);
+    int cw = 0, ch = 0;
+    sc_editor_get_dimensions(ed, &cw, &ch);
+    CHECK(cw == 110 && ch == 100);
+    GdkPixbuf *cropped_txt = sc_editor_render_pixbuf(ed);
+    CHECK(any_nonwhite_in_box(cropped_txt, 5, 5, 80, 60));
+    check_png_and_jpeg_exportable(cropped_txt);
+    g_object_unref(cropped_txt);
+    free_canvas(ed);
+
+    /* 2. SC_TOOL_STEP: auto-incrementing 1, 2, 3 & Undo/Redo/Eraser/Clear Ink sequence consistency */
+    ScEditorCanvas *ref1 = new_white_canvas();
+    sc_editor_set_tool(ref1, SC_TOOL_STEP);
+    sc_editor_add_step_annotation(ref1, 100, 75);
+    GdkPixbuf *ref1_flat = sc_editor_render_pixbuf(ref1);
+
+    ScEditorCanvas *ref2 = new_white_canvas();
+    sc_editor_set_tool(ref2, SC_TOOL_STEP);
+    sc_editor_add_step_annotation(ref2, 40, 75);
+    sc_editor_add_step_annotation(ref2, 100, 75);
+    GdkPixbuf *ref2_flat = sc_editor_render_pixbuf(ref2);
+    CHECK(!regions_equal(ref1_flat, ref2_flat, 84, 59, 32, 32));
+
+    ed = new_white_canvas();
+    sc_editor_set_tool(ed, SC_TOOL_STEP);
+    w = sc_editor_canvas_widget(ed);
+    CHECK(emit_button(w, GDK_BUTTON_PRESS, 40, 75));
+    emit_button(w, GDK_BUTTON_RELEASE, 40, 75);
+    CHECK(emit_button(w, GDK_BUTTON_PRESS, 100, 75));
+    emit_button(w, GDK_BUTTON_RELEASE, 100, 75);
+    sc_editor_add_step_annotation(ed, 160, 75);
+
+    GdkPixbuf *step_flat = sc_editor_render_pixbuf(ed);
+    CHECK(regions_equal(step_flat, ref2_flat, 84, 59, 32, 32));
+    CHECK(is_strong_red(render_px(ed, 168, 75)));
+    g_object_unref(step_flat);
+
+    /* Erase step 1 -> step 2 renumbers cleanly to "1" */
+    sc_editor_set_tool(ed, SC_TOOL_ERASER);
+    CHECK(emit_button(w, GDK_BUTTON_PRESS, 40, 75));
+    emit_button(w, GDK_BUTTON_RELEASE, 40, 75);
+    step_flat = sc_editor_render_pixbuf(ed);
+    CHECK(!any_nonwhite_in_box(step_flat, 24, 59, 56, 91));
+    CHECK(regions_equal(step_flat, ref1_flat, 84, 59, 32, 32));
+    g_object_unref(step_flat);
+
+    sc_editor_undo(ed);
+    step_flat = sc_editor_render_pixbuf(ed);
+    CHECK(regions_equal(step_flat, ref2_flat, 84, 59, 32, 32));
+    g_object_unref(step_flat);
+
+    sc_editor_redo(ed);
+    step_flat = sc_editor_render_pixbuf(ed);
+    CHECK(regions_equal(step_flat, ref1_flat, 84, 59, 32, 32));
+    g_object_unref(step_flat);
+
+    sc_editor_clear_ink(ed);
+    step_flat = sc_editor_render_pixbuf(ed);
+    CHECK(!any_nonwhite_in_box(step_flat, 24, 59, 176, 91));
+    g_object_unref(step_flat);
+    sc_editor_undo(ed);
+    CHECK(is_strong_red(render_px(ed, 168, 75)));
+
+    /* Light ink color produces dark contrasting numeral inside badge */
+    GdkRGBA yellow = { 1.0, 0.95, 0.2, 1.0 };
+    sc_editor_set_color_rgba(ed, &yellow);
+    sc_editor_add_step_annotation(ed, 160, 120);
+    step_flat = sc_editor_render_pixbuf(ed);
+    bool saw_dark_numeral = false;
+    for (int y = 112; y <= 128 && !saw_dark_numeral; ++y) {
+        for (int x = 152; x <= 168; ++x) {
+            Px p = get_px(step_flat, x, y);
+            if (p.r < 120 && p.g < 120 && p.b < 120) {
+                saw_dark_numeral = true;
+                break;
+            }
+        }
+    }
+    CHECK(saw_dark_numeral);
+    g_object_unref(step_flat);
+    g_object_unref(ref1_flat);
+    g_object_unref(ref2_flat);
+    free_canvas(ed);
+
+    /* 3. Beautify frame rendering, presets, non-destructive toggle & Crop/Export parity */
+    ed = new_white_canvas();
+    sc_editor_set_tool(ed, SC_TOOL_PEN);
+    drag(ed, 30, 50, 150, 50);
+    GdkPixbuf *pre_unframed = sc_editor_render_unframed_pixbuf(ed);
+
+    ScBeautifyConfig cfg;
+    sc_beautify_init_defaults(&cfg);
+    cfg.enabled = true;
+    cfg.padding = 20;
+    cfg.corner_radius = 12;
+    cfg.style = SC_BEAUTIFY_OCEAN;
+    sc_editor_set_beautify(ed, &cfg);
+
+    ScBeautifyConfig got_cfg;
+    sc_editor_get_beautify(ed, &got_cfg);
+    CHECK(got_cfg.enabled && got_cfg.padding == 20 && got_cfg.style == SC_BEAUTIFY_OCEAN);
+
+    GdkPixbuf *ocean_pb = sc_editor_render_pixbuf(ed);
+    CHECK(gdk_pixbuf_get_width(ocean_pb) == IMG_W + 40);
+    CHECK(gdk_pixbuf_get_height(ocean_pb) == IMG_H + 40);
+    Px ocean_corner = get_px(ocean_pb, 4, 4);
+    CHECK(!is_white(ocean_corner));
+    CHECK(is_strong_red(get_px(ocean_pb, 20 + 90, 20 + 50)));
+    check_png_and_jpeg_exportable(ocean_pb);
+
+    GdkPixbuf *cur_unframed = sc_editor_render_unframed_pixbuf(ed);
+    CHECK(regions_equal(pre_unframed, cur_unframed, 0, 0, IMG_W, IMG_H));
+    g_object_unref(cur_unframed);
+    g_object_unref(pre_unframed);
+
+    cfg.style = SC_BEAUTIFY_MINT;
+    sc_editor_set_beautify(ed, &cfg);
+    GdkPixbuf *mint_pb = sc_editor_render_pixbuf(ed);
+    Px mint_corner = get_px(mint_pb, 4, 4);
+    CHECK(mint_corner.r != ocean_corner.r || mint_corner.g != ocean_corner.g || mint_corner.b != ocean_corner.b);
+    g_object_unref(ocean_pb);
+    g_object_unref(mint_pb);
+
+    /* Padding clamps (<8 -> 8, >160 -> 160) */
+    cfg.padding = 2;
+    sc_editor_set_beautify(ed, &cfg);
+    GdkPixbuf *clamped_lo = sc_editor_render_pixbuf(ed);
+    CHECK(gdk_pixbuf_get_width(clamped_lo) == IMG_W + 16);
+    g_object_unref(clamped_lo);
+    cfg.padding = 300;
+    sc_editor_set_beautify(ed, &cfg);
+    GdkPixbuf *clamped_hi = sc_editor_render_pixbuf(ed);
+    CHECK(gdk_pixbuf_get_width(clamped_hi) == IMG_W + 320);
+    g_object_unref(clamped_hi);
+
+    /* Non-destructive Crop while Beautify is enabled never bakes backdrop into base image */
+    cfg.padding = 20;
+    sc_editor_set_beautify(ed, &cfg);
+    sc_editor_set_tool(ed, SC_TOOL_CROP);
+    drag(ed, 10 + 20, 10 + 20, 110 + 20, 90 + 20);
+    sc_editor_apply_crop(ed);
+    sc_editor_get_dimensions(ed, &cw, &ch);
+    CHECK(cw == 100 && ch == 80);
+
+    GdkPixbuf *post_crop_unframed = sc_editor_render_unframed_pixbuf(ed);
+    CHECK(gdk_pixbuf_get_width(post_crop_unframed) == 100 && gdk_pixbuf_get_height(post_crop_unframed) == 80);
+    CHECK(is_white(get_px(post_crop_unframed, 2, 2)));
+    GdkPixbuf *post_crop_framed = sc_editor_render_pixbuf(ed);
+    CHECK(gdk_pixbuf_get_width(post_crop_framed) == 140 && gdk_pixbuf_get_height(post_crop_framed) == 120);
+    g_object_unref(post_crop_framed);
+
+    cfg.enabled = false;
+    sc_editor_set_beautify(ed, &cfg);
+    GdkPixbuf *disabled_pb = sc_editor_render_pixbuf(ed);
+    CHECK(gdk_pixbuf_get_width(disabled_pb) == 100 && gdk_pixbuf_get_height(disabled_pb) == 80);
+    CHECK(regions_equal(disabled_pb, post_crop_unframed, 0, 0, 100, 80));
+    g_object_unref(disabled_pb);
+    g_object_unref(post_crop_unframed);
+    free_canvas(ed);
+}
+
 int main(int argc, char **argv) {
     if (!gtk_init_check(&argc, &argv)) {
         printf("SKIP: test_editor_gtk requires a display (run under xvfb-run).\n");
@@ -481,6 +844,8 @@ int main(int argc, char **argv) {
     test_crop();
     test_undo_history_eviction();
     test_ruler_snap();
+    test_text_step_redact_and_beautify();
+    test_features_text_step_beautify_crop_export_parity();
 
     printf("PASS: All %d GTK 3 / Cairo editor canvas checks succeeded (v%s).\n", g_checks, SNIPCLIP_VERSION);
     return 0;

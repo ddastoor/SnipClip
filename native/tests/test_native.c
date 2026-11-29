@@ -9,9 +9,12 @@
 #include <sys/types.h>
 #include <unistd.h>
 
+#include "autostart.h"
 #include "config_store.h"
 #include "display_detect.h"
 #include "geometry.h"
+#include "ocr_redact.h"
+#include "recorder.h"
 #include "snipclip_version.h"
 
 typedef struct {
@@ -499,6 +502,441 @@ static void test_config_persistence(void) {
     remove_tree_simple(dir);
 }
 
+static void test_text_step_loupe_and_beautify_math(void) {
+    assert(sc_text_font_size(1.0) >= 14.0);
+    assert(sc_text_font_size(8.0) > sc_text_font_size(2.0));
+    assert(sc_step_badge_radius(4.0) >= 12.0);
+    assert(sc_color_is_light(1.0, 1.0, 0.9));
+    assert(!sc_color_is_light(0.1, 0.1, 0.2));
+
+    ScToolKind kinds[5] = {
+        SC_TOOL_PEN,
+        SC_TOOL_STEP,
+        SC_TOOL_RECT,
+        SC_TOOL_STEP,
+        SC_TOOL_STEP
+    };
+    assert(sc_count_step_items(kinds, 5) == 3);
+    assert(sc_step_number_at_index(kinds, 5, 0) == 0);
+    assert(sc_step_number_at_index(kinds, 5, 1) == 1);
+    assert(sc_step_number_at_index(kinds, 5, 3) == 2);
+    assert(sc_step_number_at_index(kinds, 5, 4) == 3);
+
+    ScPoint text_box[2] = { { 40.0, 40.0 }, { 140.0, 70.0 } };
+    assert(sc_hit_test_annotation(90.0, 55.0, SC_TOOL_TEXT, text_box, 2, 10.0));
+    assert(!sc_hit_test_annotation(10.0, 10.0, SC_TOOL_TEXT, text_box, 2, 10.0));
+
+    ScLoupeLayout top_left = sc_compute_loupe_layout(100.0, 100.0, 1920, 1080, 180, 170, 20);
+    assert(!top_left.flipped_left && !top_left.flipped_up);
+    assert(top_left.box_x == 120 && top_left.box_y == 120);
+
+    ScLoupeLayout bot_right = sc_compute_loupe_layout(1900.0, 1060.0, 1920, 1080, 180, 170, 20);
+    assert(bot_right.flipped_left && bot_right.flipped_up);
+    assert(bot_right.box_x + bot_right.box_w <= 1916);
+    assert(bot_right.box_y + bot_right.box_h <= 1076);
+
+    char hex[16];
+    sc_format_hex_rgb(15, 165, 255, hex, sizeof(hex));
+    assert(strcmp(hex, "#0FA5FF") == 0);
+
+    ScBeautifyConfig bcfg;
+    sc_beautify_init_defaults(&bcfg);
+    assert(!bcfg.enabled && bcfg.padding == 40 && bcfg.style == SC_BEAUTIFY_OCEAN);
+    int bw = 0, bh = 0;
+    sc_compute_beautify_dimensions(400, 300, &bcfg, &bw, &bh);
+    assert(bw == 400 && bh == 300);
+    bcfg.enabled = true;
+    bcfg.padding = 48;
+    sc_compute_beautify_dimensions(400, 300, &bcfg, &bw, &bh);
+    assert(bw == 496 && bh == 396);
+}
+
+static void test_ocr_redact_and_qr_parsing(void) {
+    const char *tsv =
+        "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\n"
+        "4\t1\t1\t1\t1\t0\t10\t10\t200\t20\t-1\t\n"
+        "5\t1\t1\t1\t1\t1\t10\t10\t60\t18\t95\tContact\n"
+        "5\t1\t1\t1\t1\t2\t80\t10\t140\t18\t94\tadmin@example.com\n"
+        "5\t1\t1\t1\t2\t1\t10\t40\t45\t18\t92\tHost:\n"
+        "5\t1\t1\t1\t2\t2\t60\t40\t95\t18\t91\t192.168.10.42\n"
+        "5\t1\t1\t1\t3\t1\t10\t70\t55\t18\t90\tBearer\n"
+        "5\t1\t1\t1\t3\t2\t70\t70\t180\t18\t90\tsk_live_9988776655443322\n"
+        "5\t1\t1\t1\t4\t1\t10\t100\t95\t18\t89\t415-555-0199\n";
+
+    ScOcrWord words[32];
+    size_t nw = sc_ocr_parse_tsv(tsv, words, 32);
+    assert(nw == 7);
+
+    char joined[1024];
+    size_t jlen = sc_ocr_join_text(words, nw, joined, sizeof(joined));
+    assert(jlen > 0);
+    assert(strstr(joined, "Contact admin@example.com\nHost: 192.168.10.42\n") != NULL);
+
+    assert(sc_ocr_is_email("user.name+1@snipclip.io"));
+    assert(!sc_ocr_is_email("not-an-email"));
+    assert(sc_ocr_is_ipv4("10.0.0.1"));
+    assert(!sc_ocr_is_ipv4("999.0.0.1"));
+    assert(sc_ocr_is_phone("+1 (415) 555-0199"));
+    assert(!sc_ocr_is_phone("1920x1080"));
+    assert(sc_ocr_is_api_token("ghp_1234567890abcdef1234"));
+    assert(sc_ocr_is_api_token("eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.sig12345"));
+
+    ScOcrSensitiveMatch matches[16];
+    size_t nm = sc_ocr_find_sensitive_matches(words, nw, 400, 300, matches, 16);
+    assert(nm == 4);
+    assert(matches[0].kind == SC_SENSITIVE_EMAIL);
+    assert(matches[1].kind == SC_SENSITIVE_IPV4);
+    assert(matches[2].kind == SC_SENSITIVE_TOKEN);
+    assert(matches[2].bounds.x == 10 && matches[2].bounds.width == 240);
+    assert(matches[3].kind == SC_SENSITIVE_PHONE);
+
+    char qr[256];
+    bool is_url = false;
+    assert(sc_qr_parse_raw_output("  https://github.com/ddastoor/SnipClip \n", qr, sizeof(qr), &is_url));
+    assert(is_url && strcmp(qr, "https://github.com/ddastoor/SnipClip") == 0);
+    assert(sc_qr_parse_raw_output("WIFI:T:WPA;S:Lab;;\n", qr, sizeof(qr), &is_url));
+    assert(!is_url && strcmp(qr, "WIFI:T:WPA;S:Lab;;") == 0);
+    assert(!sc_qr_parse_raw_output("   \n ", qr, sizeof(qr), &is_url));
+}
+
+static void test_autostart_desktop_entry(void) {
+    char path[1024];
+    assert(sc_autostart_resolve_path_custom("/xdg/cfg", "/home/u", path, sizeof(path)));
+    assert(strcmp(path, "/xdg/cfg/autostart/snipclip.desktop") == 0);
+    assert(sc_autostart_resolve_path_custom("relative", "/home/u", path, sizeof(path)));
+    assert(strcmp(path, "/home/u/.config/autostart/snipclip.desktop") == 0);
+
+    char dir[512];
+    make_temp_dir(dir, sizeof(dir));
+    assert(sc_autostart_resolve_path_custom(dir, NULL, path, sizeof(path)));
+    assert(!sc_autostart_is_enabled(path));
+
+    assert(sc_autostart_set_enabled(path, true));
+    assert(sc_autostart_is_enabled(path));
+
+    struct stat st;
+    assert(stat(path, &st) == 0 && S_ISREG(st.st_mode));
+    assert((st.st_mode & 0077) == 0);
+
+    FILE *fp = fopen(path, "r");
+    assert(fp != NULL);
+    char buf[1024];
+    size_t nr = fread(buf, 1, sizeof(buf) - 1, fp);
+    buf[nr] = '\0';
+    fclose(fp);
+    assert(strstr(buf, "Exec=snipclip --background") != NULL);
+
+    assert(sc_autostart_set_enabled(path, false));
+    assert(!sc_autostart_is_enabled(path));
+    assert(stat(path, &st) != 0);
+
+    char parent[1024];
+    snprintf(parent, sizeof(parent), "%s/autostart", dir);
+    rmdir(parent);
+    rmdir(dir);
+}
+
+static bool rec_has_wf(const char *bin, void *ud) {
+    (void)ud;
+    return strcmp(bin, "wf-recorder") == 0;
+}
+
+static bool rec_has_ffmpeg(const char *bin, void *ud) {
+    (void)ud;
+    return strcmp(bin, "ffmpeg") == 0;
+}
+
+static void test_recorder_backend_and_argv(void) {
+    ScRecordFormat fmt = SC_RECORD_MP4;
+    assert(sc_record_format_from_string("WEBM", &fmt) && fmt == SC_RECORD_WEBM);
+    assert(sc_record_format_from_string("gif", &fmt) && fmt == SC_RECORD_GIF);
+    assert(strcmp(sc_record_format_ext(SC_RECORD_MP4), ".mp4") == 0);
+
+    assert(sc_recorder_select_backend(SC_PROTO_WAYLAND, rec_has_wf, NULL) == SC_REC_WF_RECORDER);
+    assert(sc_recorder_select_backend(SC_PROTO_WAYLAND, rec_has_ffmpeg, NULL) == SC_REC_NONE);
+    assert(sc_recorder_select_backend(SC_PROTO_X11, rec_has_ffmpeg, NULL) == SC_REC_FFMPEG);
+
+    ScRect r = { 10, 20, 301, 203 };
+    ScRect ev = sc_recorder_even_rect(r, 1920, 1080);
+    assert(ev.x == 10 && ev.y == 20 && ev.width == 300 && ev.height == 202);
+
+    const char *argv[24];
+    char scratch[512];
+    size_t argc = sc_recorder_build_argv(
+        SC_REC_FFMPEG,
+        SC_RECORD_MP4,
+        &ev,
+        ":99",
+        "/tmp/out.mp4",
+        argv,
+        24,
+        scratch,
+        sizeof(scratch)
+    );
+    assert(argc > 0 && argv[argc] == NULL);
+    assert(strcmp(argv[0], "ffmpeg") == 0);
+    assert(strcmp(argv[argc - 1], "/tmp/out.mp4") == 0);
+
+    argc = sc_recorder_build_argv(
+        SC_REC_WF_RECORDER,
+        SC_RECORD_WEBM,
+        &ev,
+        NULL,
+        "/tmp/out.webm",
+        argv,
+        24,
+        scratch,
+        sizeof(scratch)
+    );
+    assert(argc > 0 && argv[argc] == NULL);
+    assert(strcmp(argv[0], "wf-recorder") == 0);
+    assert(strcmp(argv[1], "-g") == 0);
+    assert(strcmp(argv[2], "10,20 300x202") == 0);
+}
+
+static void test_feature_edge_cases_and_invariants(void) {
+    /* 1. Pure geometry, Text/Step sc_hit_test_annotation, and launcher invariants */
+    assert(SC_TOOL_COUNT == 12);
+    assert(SC_TOOL_TEXT == 10);
+    assert(SC_TOOL_STEP == 11);
+    assert(SC_LAUNCHER_WIDTH == 460 && SC_LAUNCHER_HEIGHT == 200);
+    assert(SC_EDITOR_MIN_WIDTH == 560 && SC_EDITOR_MIN_HEIGHT == 380);
+
+    int lw = 0, lh = 0;
+    sc_compute_window_size(0, 0, 380, 210, &lw, &lh);
+    assert(lw == 348 && lh == 178);
+
+    ScSnipMode parsed_mode = SC_MODE_RECTANGLE;
+    assert(strcmp(sc_snip_mode_to_string(SC_MODE_RECTANGLE), "rectangle") == 0);
+    assert(strcmp(sc_snip_mode_to_string(SC_MODE_WINDOW), "window") == 0);
+    assert(strcmp(sc_snip_mode_to_string(SC_MODE_FULLSCREEN), "fullscreen") == 0);
+    assert(strcmp(sc_snip_mode_to_string(SC_MODE_FREEFORM), "freeform") == 0);
+    assert(sc_snip_mode_from_string("freeform", &parsed_mode) && parsed_mode == SC_MODE_FREEFORM);
+    assert(sc_snip_mode_from_string("window", &parsed_mode) && parsed_mode == SC_MODE_WINDOW);
+    assert(!sc_snip_mode_from_string("unknown", &parsed_mode));
+    assert(!sc_snip_mode_from_string(NULL, &parsed_mode));
+
+    assert(sc_text_font_size(0.0) == 14.0);
+    assert(sc_text_font_size(100.0) == 44.0);
+    assert(sc_step_badge_radius(0.0) == 12.0);
+    assert(sc_step_badge_radius(100.0) == 26.0);
+    assert(sc_color_is_light(0.95, 0.95, 0.2));
+    assert(!sc_color_is_light(0.15, 0.39, 0.92));
+
+    assert(sc_count_step_items(NULL, 0) == 0);
+    assert(sc_step_number_at_index(NULL, 0, 0) == 0);
+    ScToolKind remaining[3] = { SC_TOOL_PEN, SC_TOOL_STEP, SC_TOOL_STEP };
+    assert(sc_count_step_items(remaining, 3) == 2);
+    assert(sc_step_number_at_index(remaining, 3, 1) == 1);
+    assert(sc_step_number_at_index(remaining, 3, 2) == 2);
+    assert(sc_step_number_at_index(remaining, 3, 3) == 0);
+
+    ScPoint step_pt[1] = { { 100.0, 100.0 } };
+    assert(sc_hit_test_annotation(100.0, 100.0, SC_TOOL_STEP, step_pt, 1, 16.0));
+    assert(sc_hit_test_annotation(112.0, 100.0, SC_TOOL_STEP, step_pt, 1, 16.0));
+    assert(!sc_hit_test_annotation(130.0, 100.0, SC_TOOL_STEP, step_pt, 1, 16.0));
+    assert(!sc_hit_test_annotation(100.0, 100.0, SC_TOOL_STEP, NULL, 0, 16.0));
+
+    ScPoint inv_text[2] = { { 140.0, 70.0 }, { 40.0, 40.0 } };
+    assert(sc_hit_test_annotation(90.0, 55.0, SC_TOOL_TEXT, inv_text, 2, 10.0));
+    assert(sc_hit_test_annotation(34.0, 40.0, SC_TOOL_TEXT, inv_text, 2, 10.0));
+    assert(!sc_hit_test_annotation(25.0, 40.0, SC_TOOL_TEXT, inv_text, 2, 10.0));
+
+    ScLoupeLayout r_only = sc_compute_loupe_layout(1900.0, 100.0, 1920, 1080, 180, 170, 20);
+    assert(r_only.flipped_left && !r_only.flipped_up && r_only.box_x + r_only.box_w <= 1916);
+    ScLoupeLayout b_only = sc_compute_loupe_layout(100.0, 1060.0, 1920, 1080, 180, 170, 20);
+    assert(!b_only.flipped_left && b_only.flipped_up && b_only.box_y + b_only.box_h <= 1076);
+    ScLoupeLayout tiny_vp = sc_compute_loupe_layout(50.0, 50.0, 100, 100, 180, 170, 20);
+    assert(tiny_vp.box_x >= 0 && tiny_vp.box_y >= 0);
+
+    int bw = 0, bh = 0;
+    sc_compute_beautify_dimensions(400, 300, NULL, &bw, &bh);
+    assert(bw == 400 && bh == 300);
+    ScBeautifyConfig bcfg;
+    sc_beautify_init_defaults(&bcfg);
+    bcfg.enabled = true;
+    sc_compute_beautify_dimensions(0, 0, &bcfg, &bw, &bh);
+    assert(bw == 0 && bh == 0);
+    bcfg.padding = 2;
+    sc_compute_beautify_dimensions(400, 300, &bcfg, &bw, &bh);
+    assert(bw == 416 && bh == 316);
+    bcfg.padding = 300;
+    sc_compute_beautify_dimensions(400, 300, &bcfg, &bw, &bh);
+    assert(bw == 720 && bh == 620);
+
+    /* 2. OCR TSV parsing, line joining, sensitive patterns, and QR edge cases */
+    ScOcrWord edge_words[16];
+    assert(sc_ocr_parse_tsv(NULL, edge_words, 16) == 0);
+    assert(sc_ocr_parse_tsv("", edge_words, 16) == 0);
+
+    const char *mixed_tsv =
+        "level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext\r\n"
+        "1\t1\t0\t0\t0\t0\t0\t0\t400\t300\t-1\t\r\n"
+        "5\t1\t1\t1\t1\t1\t10\t10\t0\t14\t90\tZeroW\r\n"
+        "5\t1\t1\t1\t1\t2\t10\t10\t40\t14\t-1\tLowConf\r\n"
+        "5\t1\t1\t1\t1\t3\t10\t10\t40\t14\t90\t   \r\n"
+        "5\t1\t1\t1\t1\t4\t10\t10\t40\t14\t90\r\n"
+        "5\t1\t1\t1\t1\t5\t10\t10\t35\t16\t95\t(415)\r\n"
+        "5\t1\t1\t1\t1\t6\t50\t10\t75\t16\t95\t555-0199\r\n"
+        "5\t1\t1\t1\t2\t1\t10\t35\t50\t16\t94\tBearer\r\n"
+        "5\t1\t1\t1\t3\t1\t10\t60\t180\t16\t94\tsk_live_9988776655443322\r\n"
+        "5\t1\t2\t1\t1\t1\t10\t90\t20\t16\t92\t+1\r\n"
+        "5\t1\t2\t1\t1\t2\t34\t90\t28\t16\t92\t415\r\n"
+        "5\t1\t2\t1\t1\t3\t66\t90\t74\t16\t92\t555-0199\r\n"
+        "5\t1\t2\t1\t2\t1\t380\t120\t50\t16\t93\t<ops@snipclip.dev>,\r\n"
+        "5\t1\t2\t1\t3\t1\t10\t150\t110\t16\t91\t[192.168.1.55]\r\n"
+        "5\t1\t2\t1\t4\t1\t10\t180\t190\t16\t91\tAPI_KEY=ghp_1234567890abcdef1234\r\n";
+
+    size_t n_mixed = sc_ocr_parse_tsv(mixed_tsv, edge_words, 16);
+    assert(n_mixed == 10);
+    assert(sc_ocr_parse_tsv(mixed_tsv, edge_words, 3) == 3);
+
+    char small_buf[12];
+    assert(sc_ocr_join_text(NULL, 0, small_buf, sizeof(small_buf)) == 0);
+    size_t slen = sc_ocr_join_text(edge_words, n_mixed, small_buf, sizeof(small_buf));
+    assert(slen == 11 && small_buf[11] == '\0');
+
+    char full_join[512];
+    sc_ocr_join_text(edge_words, n_mixed, full_join, sizeof(full_join));
+    assert(strstr(full_join, "(415) 555-0199\nBearer\nsk_live_9988776655443322\n") != NULL);
+
+    assert(sc_ocr_is_api_token("API_KEY=ghp_1234567890abcdef1234"));
+    assert(sc_ocr_is_api_token("AKIAIOSFODNN7EXAMPLE"));
+    assert(sc_ocr_is_api_token("AIzaSyDummyKey1234567890"));
+    assert(!sc_ocr_is_api_token("short_tok"));
+    assert(!sc_ocr_is_email("@broken"));
+    assert(!sc_ocr_is_ipv4("256.0.0.1"));
+    assert(!sc_ocr_is_ipv4("1.2.3"));
+    assert(!sc_ocr_is_phone("2.1.0"));
+    assert(!sc_ocr_is_phone("1920x1080"));
+
+    ScOcrSensitiveMatch ematches[16];
+    size_t nem = sc_ocr_find_sensitive_matches(edge_words, n_mixed, 400, 300, ematches, 16);
+    assert(nem == 6);
+    assert(ematches[0].kind == SC_SENSITIVE_PHONE);
+    assert(ematches[0].bounds.x == 10 && ematches[0].bounds.width == 115);
+    /* Bearer on line 2 and token on line 3 MUST NOT merge across lines */
+    assert(ematches[1].kind == SC_SENSITIVE_TOKEN);
+    assert(ematches[1].bounds.y == 60 && ematches[1].bounds.height == 16);
+    assert(ematches[2].kind == SC_SENSITIVE_PHONE);
+    assert(ematches[2].bounds.x == 10 && ematches[2].bounds.width == 130);
+    assert(ematches[3].kind == SC_SENSITIVE_EMAIL);
+    assert(ematches[3].bounds.x == 380 && ematches[3].bounds.width == 20);
+    assert(ematches[4].kind == SC_SENSITIVE_IPV4);
+    assert(ematches[5].kind == SC_SENSITIVE_TOKEN);
+    assert(sc_ocr_find_sensitive_matches(edge_words, n_mixed, 400, 300, ematches, 2) == 2);
+
+    char qr_buf[128];
+    bool qr_url = true;
+    assert(!sc_qr_parse_raw_output(NULL, qr_buf, sizeof(qr_buf), &qr_url));
+    assert(sc_qr_parse_raw_output("  HTTPS://example.com/a \n\n ", qr_buf, sizeof(qr_buf), &qr_url));
+    assert(qr_url && strcmp(qr_buf, "HTTPS://example.com/a") == 0);
+    assert(sc_qr_parse_raw_output("  line1 \n\n  line2  ", qr_buf, sizeof(qr_buf), &qr_url));
+    assert(!qr_url && strcmp(qr_buf, "line1\nline2") == 0);
+
+    /* 3. XDG autostart edge cases */
+    char apath[1024];
+    char tiny_apath[10];
+    assert(!sc_autostart_resolve_path_custom(NULL, NULL, apath, sizeof(apath)));
+    assert(!sc_autostart_resolve_path_custom("", "", apath, sizeof(apath)));
+    assert(!sc_autostart_resolve_path_custom("/xdg/cfg", "/home/u", tiny_apath, sizeof(tiny_apath)));
+    assert(sc_autostart_resolve_path_custom(NULL, "/home/u", apath, sizeof(apath)));
+    assert(strcmp(apath, "/home/u/.config/autostart/snipclip.desktop") == 0);
+
+    char adir[512];
+    make_temp_dir(adir, sizeof(adir));
+    assert(sc_autostart_resolve_path_custom(adir, NULL, apath, sizeof(apath)));
+    assert(sc_autostart_set_enabled(apath, true));
+
+    char aparent[1024];
+    snprintf(aparent, sizeof(aparent), "%s/autostart", adir);
+    struct stat st;
+    assert(stat(aparent, &st) == 0 && S_ISDIR(st.st_mode) && (st.st_mode & 0777) == 0700);
+    assert(stat(apath, &st) == 0 && (st.st_mode & 0777) == 0600);
+
+    /* Hidden=true or X-GNOME-Autostart-enabled=false reports disabled until re-enabled */
+    FILE *afp = fopen(apath, "a");
+    assert(afp != NULL);
+    fputs("Hidden=true\n", afp);
+    fclose(afp);
+    assert(!sc_autostart_is_enabled(apath));
+    assert(sc_autostart_set_enabled(apath, true));
+    assert(sc_autostart_is_enabled(apath));
+
+    /* Idempotent disable */
+    assert(sc_autostart_set_enabled(apath, false));
+    assert(sc_autostart_set_enabled(apath, false));
+
+    /* sc_autostart_default_path honors XDG_CONFIG_HOME */
+    const char *orig_xdg = getenv("XDG_CONFIG_HOME");
+    char saved_xdg[512] = "";
+    bool had_xdg = (orig_xdg != NULL);
+    if (orig_xdg) snprintf(saved_xdg, sizeof(saved_xdg), "%s", orig_xdg);
+    setenv("XDG_CONFIG_HOME", adir, 1);
+    assert(sc_autostart_default_path(apath, sizeof(apath)));
+    assert(strstr(apath, adir) == apath);
+    if (had_xdg) setenv("XDG_CONFIG_HOME", saved_xdg, 1);
+    else unsetenv("XDG_CONFIG_HOME");
+
+    /* Read-only directory rejection when non-root */
+    char ro_parent[1024];
+    snprintf(ro_parent, sizeof(ro_parent), "%s/ro", adir);
+    assert(mkdir(ro_parent, 0500) == 0);
+    char ro_desktop[1024];
+    assert(sc_autostart_resolve_path_custom(ro_parent, NULL, ro_desktop, sizeof(ro_desktop)));
+    bool ro_ok = sc_autostart_set_enabled(ro_desktop, true);
+    if (geteuid() != 0) {
+        assert(!ro_ok);
+    } else if (ro_ok) {
+        unlink(ro_desktop);
+    }
+    chmod(ro_parent, 0700);
+    snprintf(aparent, sizeof(aparent), "%s/ro/autostart", adir);
+    rmdir(aparent);
+    rmdir(ro_parent);
+    snprintf(aparent, sizeof(aparent), "%s/autostart", adir);
+    rmdir(aparent);
+    rmdir(adir);
+
+    /* 4. Recorder format/backend/argv edge cases */
+    ScRecordFormat rfmt = SC_RECORD_MP4;
+    assert(strcmp(sc_record_format_to_string(SC_RECORD_MP4), "mp4") == 0);
+    assert(strcmp(sc_record_format_to_string(SC_RECORD_WEBM), "webm") == 0);
+    assert(strcmp(sc_record_format_to_string(SC_RECORD_GIF), "gif") == 0);
+    assert(strcmp(sc_record_format_ext(SC_RECORD_WEBM), ".webm") == 0);
+    assert(strcmp(sc_record_format_ext(SC_RECORD_GIF), ".gif") == 0);
+    assert(sc_record_format_from_string("mp4", &rfmt) && rfmt == SC_RECORD_MP4);
+    assert(!sc_record_format_from_string("avi", &rfmt));
+
+    assert(sc_recorder_select_backend(SC_PROTO_HEADLESS, rec_has_ffmpeg, NULL) == SC_REC_NONE);
+    assert(sc_recorder_select_backend(SC_PROTO_X11, NULL, NULL) == SC_REC_NONE);
+
+    ScRect oob = { 1901, 1061, 50, 50 };
+    ScRect ev2 = sc_recorder_even_rect(oob, 1920, 1080);
+    assert(ev2.x == 1901 && ev2.y == 1061 && ev2.width == 18 && ev2.height == 18);
+
+    const char *argv[24];
+    char scratch[512];
+    size_t argc = sc_recorder_build_argv(
+        SC_REC_FFMPEG, SC_RECORD_WEBM, NULL, ":0", "/tmp/full.webm", argv, 24, scratch, sizeof(scratch)
+    );
+    assert(argc > 0 && argv[argc] == NULL);
+    assert(strcmp(argv[argc - 1], "/tmp/full.webm") == 0);
+    argc = sc_recorder_build_argv(
+        SC_REC_FFMPEG, SC_RECORD_GIF, &ev2, ":1", "/tmp/clip.gif", argv, 24, scratch, sizeof(scratch)
+    );
+    assert(argc > 0 && argv[argc] == NULL);
+    assert(strcmp(argv[argc - 1], "/tmp/clip.gif") == 0);
+    argc = sc_recorder_build_argv(
+        SC_REC_WF_RECORDER, SC_RECORD_GIF, NULL, NULL, "/tmp/wl.gif", argv, 24, scratch, sizeof(scratch)
+    );
+    assert(argc > 0 && argv[argc] == NULL);
+    assert(strcmp(argv[0], "wf-recorder") == 0);
+    assert(strcmp(argv[argc - 1], "/tmp/wl.gif") == 0);
+    assert(sc_recorder_build_argv(SC_REC_FFMPEG, SC_RECORD_MP4, NULL, ":0", "/tmp/a.mp4", argv, 2, scratch, sizeof(scratch)) == 0);
+    assert(sc_recorder_build_argv(SC_REC_FFMPEG, SC_RECORD_MP4, NULL, ":0", "/tmp/a.mp4", argv, 24, scratch, 16) == 0);
+}
+
 int main(void) {
     test_display_detection_cascade();
     test_window_sizing_math();
@@ -507,6 +945,11 @@ int main(void) {
     test_hidpi_scale_rect();
     test_wayland_driver_priority_and_json();
     test_config_persistence();
+    test_text_step_loupe_and_beautify_math();
+    test_ocr_redact_and_qr_parsing();
+    test_autostart_desktop_entry();
+    test_recorder_backend_and_argv();
+    test_feature_edge_cases_and_invariants();
     printf("PASS: All native C SnipClip unit tests succeeded (v%s).\n", SNIPCLIP_VERSION);
     return 0;
 }

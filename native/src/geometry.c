@@ -1,6 +1,7 @@
 #include "geometry.h"
 
 #include <math.h>
+#include <stdio.h>
 #include <string.h>
 
 #ifndef M_PI
@@ -358,4 +359,125 @@ bool sc_snip_mode_from_string(const char *str, ScSnipMode *out_mode) {
         return true;
     }
     return false;
+}
+
+double sc_text_font_size(double stroke_width) {
+    double clamped = clamp_double(stroke_width, 1.0, 32.0);
+    return clamp_double(round(12.0 + clamped * 1.8), 14.0, 44.0);
+}
+
+double sc_step_badge_radius(double stroke_width) {
+    double clamped = clamp_double(stroke_width, 1.0, 32.0);
+    return clamp_double(round(11.0 + clamped * 0.7), 12.0, 26.0);
+}
+
+int sc_count_step_items(const ScToolKind *kinds, size_t count) {
+    if (!kinds || count == 0) return 0;
+    int total = 0;
+    for (size_t i = 0; i < count; ++i) {
+        if (kinds[i] == SC_TOOL_STEP) {
+            total++;
+        }
+    }
+    return total;
+}
+
+int sc_step_number_at_index(const ScToolKind *kinds, size_t count, size_t index) {
+    if (!kinds || index >= count || kinds[index] != SC_TOOL_STEP) {
+        return 0;
+    }
+    int seq = 0;
+    for (size_t i = 0; i <= index; ++i) {
+        if (kinds[i] == SC_TOOL_STEP) {
+            seq++;
+        }
+    }
+    return seq;
+}
+
+bool sc_color_is_light(double r, double g, double b) {
+    double lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    return lum > 0.55;
+}
+
+ScLoupeLayout sc_compute_loupe_layout(
+    double cursor_x,
+    double cursor_y,
+    int viewport_w,
+    int viewport_h,
+    int loupe_w,
+    int loupe_h,
+    int offset_px
+) {
+    ScLoupeLayout out;
+    memset(&out, 0, sizeof(out));
+    out.box_w = loupe_w > 0 ? loupe_w : 176;
+    out.box_h = loupe_h > 0 ? loupe_h : 176;
+
+    int off = offset_px > 0 ? offset_px : 20;
+    int margin = 4;
+
+    int bx = (int)llround(cursor_x) + off;
+    int by = (int)llround(cursor_y) + off;
+
+    if (viewport_w > 0 && bx + out.box_w > viewport_w - margin) {
+        bx = (int)llround(cursor_x) - off - out.box_w;
+        out.flipped_left = true;
+    }
+    if (viewport_h > 0 && by + out.box_h > viewport_h - margin) {
+        by = (int)llround(cursor_y) - off - out.box_h;
+        out.flipped_up = true;
+    }
+
+    if (viewport_w > 0) {
+        int max_x = viewport_w - out.box_w - margin;
+        if (max_x < margin) max_x = 0;
+        bx = clamp_int(bx, margin <= max_x ? margin : 0, max_x);
+    } else if (bx < 0) {
+        bx = 0;
+    }
+
+    if (viewport_h > 0) {
+        int max_y = viewport_h - out.box_h - margin;
+        if (max_y < margin) max_y = 0;
+        by = clamp_int(by, margin <= max_y ? margin : 0, max_y);
+    } else if (by < 0) {
+        by = 0;
+    }
+
+    out.box_x = bx;
+    out.box_y = by;
+    return out;
+}
+
+void sc_format_hex_rgb(unsigned char r, unsigned char g, unsigned char b, char *out, size_t out_size) {
+    if (!out || out_size == 0) return;
+    snprintf(out, out_size, "#%02X%02X%02X", (unsigned int)r, (unsigned int)g, (unsigned int)b);
+}
+
+void sc_beautify_init_defaults(ScBeautifyConfig *cfg) {
+    if (!cfg) return;
+    cfg->enabled = false;
+    cfg->padding = 40;
+    cfg->corner_radius = 14;
+    cfg->style = SC_BEAUTIFY_OCEAN;
+}
+
+void sc_compute_beautify_dimensions(
+    int image_w,
+    int image_h,
+    const ScBeautifyConfig *cfg,
+    int *out_w,
+    int *out_h
+) {
+    if (image_w < 0) image_w = 0;
+    if (image_h < 0) image_h = 0;
+    if (!cfg || !cfg->enabled || image_w == 0 || image_h == 0) {
+        if (out_w) *out_w = image_w;
+        if (out_h) *out_h = image_h;
+        return;
+    }
+    int pad = clamp_int(cfg->padding, 8, 160);
+    if (out_w) *out_w = image_w + pad * 2;
+    if (out_h) *out_h = image_h + pad * 2;
 }

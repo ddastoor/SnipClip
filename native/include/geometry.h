@@ -21,8 +21,35 @@ typedef enum {
     SC_TOOL_ARROW = 6,
     SC_TOOL_REDACT = 7,
     SC_TOOL_PIXELATE = 8,
-    SC_TOOL_CROP = 9
+    SC_TOOL_CROP = 9,
+    SC_TOOL_TEXT = 10,
+    SC_TOOL_STEP = 11
 } ScToolKind;
+
+#define SC_TOOL_COUNT 12
+
+typedef enum {
+    SC_BEAUTIFY_OCEAN = 0,
+    SC_BEAUTIFY_SUNSET = 1,
+    SC_BEAUTIFY_SLATE = 2,
+    SC_BEAUTIFY_MINT = 3
+} ScBeautifyStyle;
+
+typedef struct {
+    bool enabled;
+    int padding;
+    int corner_radius;
+    ScBeautifyStyle style;
+} ScBeautifyConfig;
+
+typedef struct {
+    int box_x;
+    int box_y;
+    int box_w;
+    int box_h;
+    bool flipped_left;
+    bool flipped_up;
+} ScLoupeLayout;
 
 typedef struct {
     double x;
@@ -102,5 +129,31 @@ void sc_compute_window_size(
 
 const char *sc_snip_mode_to_string(ScSnipMode mode);
 bool sc_snip_mode_from_string(const char *str, ScSnipMode *out_mode);
+
+double sc_text_font_size(double stroke_width);
+double sc_step_badge_radius(double stroke_width);
+int sc_count_step_items(const ScToolKind *kinds, size_t count);
+int sc_step_number_at_index(const ScToolKind *kinds, size_t count, size_t index);
+bool sc_color_is_light(double r, double g, double b);
+
+ScLoupeLayout sc_compute_loupe_layout(
+    double cursor_x,
+    double cursor_y,
+    int viewport_w,
+    int viewport_h,
+    int loupe_w,
+    int loupe_h,
+    int offset_px
+);
+void sc_format_hex_rgb(unsigned char r, unsigned char g, unsigned char b, char *out, size_t out_size);
+
+void sc_beautify_init_defaults(ScBeautifyConfig *cfg);
+void sc_compute_beautify_dimensions(
+    int image_w,
+    int image_h,
+    const ScBeautifyConfig *cfg,
+    int *out_w,
+    int *out_h
+);
 
 #endif /* SNIPCLIP_GEOMETRY_H */

@@ -16,6 +16,8 @@ export enum AnnotationTool {
   Redact = 'redact',
   Pixelate = 'pixelate',
   Crop = 'crop',
+  Text = 'text',
+  Step = 'step',
 }
 
 export enum DisplayProtocol {
@@ -51,6 +53,7 @@ export interface AnnotationOperation {
   color: string;
   strokeWidth: number;
   points: Point2D[];
+  text?: string;
 }
 
 export interface LinuxEnvInput {
@@ -373,6 +376,10 @@ export function hitTestAnnotation(
   if (op.points.length === 0) {
     return false;
   }
+  if (op.tool === AnnotationTool.Step) {
+    const badgeThreshold = Math.max(threshold, stepBadgeRadius(op.strokeWidth) + 4);
+    return Math.hypot(point.x - op.points[0].x, point.y - op.points[0].y) <= badgeThreshold;
+  }
   if (op.points.length === 1) {
     return Math.hypot(point.x - op.points[0].x, point.y - op.points[0].y) <= threshold;
   }
@@ -642,7 +649,7 @@ export function validateRecordedShortcut(event: KeyboardEventLike): ShortcutVali
   const alt = Boolean(event.altKey);
   const shift = Boolean(event.shiftKey);
 
-  // Prevent overriding built-in Undo / Redo editor shortcuts
+  // Prevent overriding built-in Undo / Redo / Pin editor shortcuts
   if (
     ctrlOrMeta &&
     !alt &&
@@ -654,6 +661,14 @@ export function validateRecordedShortcut(event: KeyboardEventLike): ShortcutVali
       valid: false,
       binding: null,
       error: 'Ctrl+Z and Ctrl+Y are reserved for Undo and Redo.',
+    };
+  }
+
+  if (ctrlOrMeta && !alt && !shift && normalizedKey === 'P') {
+    return {
+      valid: false,
+      binding: null,
+      error: 'Ctrl+P is reserved for Pin Snip.',
     };
   }
 
@@ -732,5 +747,148 @@ export function evaluateCaptureShortcut(
   }
 
   return { triggered: false, matchedTrigger: null };
+}
+
+export type BeautifyStyle = 'ocean' | 'sunset' | 'slate' | 'mint';
+
+export interface BeautifyConfig {
+  enabled: boolean;
+  padding: number;
+  cornerRadius: number;
+  style: BeautifyStyle;
+}
+
+export const DEFAULT_BEAUTIFY_CONFIG: BeautifyConfig = {
+  enabled: false,
+  padding: 40,
+  cornerRadius: 14,
+  style: 'ocean',
+};
+
+export interface LoupeLayout {
+  boxX: number;
+  boxY: number;
+  boxW: number;
+  boxH: number;
+  flippedLeft: boolean;
+  flippedUp: boolean;
+}
+
+function clampNumber(val: number, lo: number, hi: number): number {
+  return Math.min(hi, Math.max(lo, val));
+}
+
+export function textCalloutFontSize(strokeWidth: number): number {
+  const clamped = clampNumber(strokeWidth, 1, 32);
+  return clampNumber(Math.round(12 + clamped * 1.8), 14, 44);
+}
+
+export function stepBadgeRadius(strokeWidth: number): number {
+  const clamped = clampNumber(strokeWidth, 1, 32);
+  return clampNumber(Math.round(11 + clamped * 0.7), 12, 26);
+}
+
+export function getContrastingTextColor(hexColor: string): '#0f172a' | '#ffffff' {
+  const hex = hexColor.trim().replace(/^#/, '');
+  if (!/^[0-9A-Fa-f]{6}$/.test(hex)) {
+    return '#ffffff';
+  }
+  const r = parseInt(hex.slice(0, 2), 16) / 255;
+  const g = parseInt(hex.slice(2, 4), 16) / 255;
+  const b = parseInt(hex.slice(4, 6), 16) / 255;
+  const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+  return lum > 0.55 ? '#0f172a' : '#ffffff';
+}
+
+export function computeStepNumbers(
+  annotations: ReadonlyArray<AnnotationOperation>
+): Map<string, number> {
+  const map = new Map<string, number>();
+  let seq = 0;
+  for (const op of annotations) {
+    if (op.tool === AnnotationTool.Step) {
+      seq++;
+      map.set(op.id, seq);
+    }
+  }
+  return map;
+}
+
+export function formatHexRgb(r: number, g: number, b: number): string {
+  const toHex = (c: number) =>
+    Math.round(clampNumber(c, 0, 255))
+      .toString(16)
+      .toUpperCase()
+      .padStart(2, '0');
+  return `#${toHex(r)}${toHex(g)}${toHex(b)}`;
+}
+
+export function computeLoupeLayout(
+  cursorX: number,
+  cursorY: number,
+  viewportW: number,
+  viewportH: number,
+  loupeW = 176,
+  loupeH = 176,
+  offsetPx = 20
+): LoupeLayout {
+  const boxW = loupeW > 0 ? loupeW : 176;
+  const boxH = loupeH > 0 ? loupeH : 176;
+  const off = offsetPx > 0 ? offsetPx : 20;
+  const margin = 4;
+
+  let bx = Math.round(cursorX) + off;
+  let by = Math.round(cursorY) + off;
+  let flippedLeft = false;
+  let flippedUp = false;
+
+  if (viewportW > 0 && bx + boxW > viewportW - margin) {
+    bx = Math.round(cursorX) - off - boxW;
+    flippedLeft = true;
+  }
+  if (viewportH > 0 && by + boxH > viewportH - margin) {
+    by = Math.round(cursorY) - off - boxH;
+    flippedUp = true;
+  }
+
+  if (viewportW > 0) {
+    const maxX = Math.max(0, viewportW - boxW - margin);
+    bx = Math.round(clampNumber(bx, margin <= maxX ? margin : 0, maxX));
+  } else if (bx < 0) {
+    bx = 0;
+  }
+
+  if (viewportH > 0) {
+    const maxY = Math.max(0, viewportH - boxH - margin);
+    by = Math.round(clampNumber(by, margin <= maxY ? margin : 0, maxY));
+  } else if (by < 0) {
+    by = 0;
+  }
+
+  return {
+    boxX: bx,
+    boxY: by,
+    boxW,
+    boxH,
+    flippedLeft,
+    flippedUp,
+  };
+}
+
+export function computeBeautifiedDimensions(
+  imageWidth: number,
+  imageHeight: number,
+  cfg: BeautifyConfig
+): { width: number; height: number } {
+  const safeW = Math.max(0, Math.round(imageWidth));
+  const safeH = Math.max(0, Math.round(imageHeight));
+  if (!cfg.enabled || safeW === 0 || safeH === 0) {
+    return { width: safeW, height: safeH };
+  }
+  const pad = Math.round(clampNumber(cfg.padding, 8, 160));
+  return {
+    width: safeW + pad * 2,
+    height: safeH + pad * 2,
+  };
 }
 

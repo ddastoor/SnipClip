@@ -5,8 +5,12 @@ import path from 'node:path';
 import crypto from 'node:crypto';
 import {
   AnnotationTool,
+  computeBeautifiedDimensions,
+  computeLoupeLayout,
   computePolygonBounds,
   computeSnipWindowDimensions,
+  computeStepNumbers,
+  DEFAULT_BEAUTIFY_CONFIG,
   DEFAULT_CUSTOM_SHORTCUT,
   detectLinuxDisplaySession,
   DisplayProtocol,
@@ -16,7 +20,9 @@ import {
   EDITOR_MIN_WIDTH,
   evaluateCaptureShortcut,
   fitRulerToCanvas,
+  formatHexRgb,
   formatShortcutBinding,
+  getContrastingTextColor,
   hitTestAnnotation,
   isEditableElement,
   LAUNCHER_WINDOW_HEIGHT,
@@ -27,8 +33,20 @@ import {
   parseShortcutString,
   resolveVersionReleaseMetadata,
   snapPointToRuler,
+  stepBadgeRadius,
+  textCalloutFontSize,
   validateRecordedShortcut,
 } from './snipEngine';
+import {
+  findSensitiveOcrRegions,
+  isSensitiveApiToken,
+  isSensitiveEmail,
+  isSensitiveIpv4,
+  isSensitivePhone,
+  joinOcrWords,
+  parseOcrTsv,
+  parseQrPayload,
+} from './ocrRedact';
 import { decodeBase64ToBytes, isValidDebianArchiveBytes } from './debDownload';
 
 const defaultBins = {
@@ -569,4 +587,288 @@ test('cross-stack parity: VERSION, releaseInfo.json, C snipclip_version.h, ELF b
     '<!DOCTYPE html><html><head><title>Loading...</title></head><body>Auth proxy</body></html>'
   );
   assert.equal(isValidDebianArchiveBytes(fakeHtml), false);
+});
+
+test('computes Text font sizing, Step badge numbering, contrast, and eraser hit-testing', () => {
+  assert.equal(textCalloutFontSize(3), 17);
+  assert.equal(stepBadgeRadius(3), 13);
+  assert.equal(getContrastingTextColor('#ffffff'), '#0f172a');
+  assert.equal(getContrastingTextColor('#0f172a'), '#ffffff');
+
+  const ops = [
+    { id: 's1', tool: AnnotationTool.Step, color: '#ef4444', strokeWidth: 3, points: [{ x: 40, y: 40 }] },
+    { id: 'p1', tool: AnnotationTool.Pen, color: '#ef4444', strokeWidth: 3, points: [{ x: 10, y: 10 }] },
+    { id: 's2', tool: AnnotationTool.Step, color: '#2563eb', strokeWidth: 4, points: [{ x: 100, y: 80 }] },
+  ];
+  const map = computeStepNumbers(ops);
+  assert.equal(map.get('s1'), 1);
+  assert.equal(map.get('s2'), 2);
+  assert.equal(hitTestAnnotation({ x: 45, y: 45 }, ops[0], 10), true);
+  assert.equal(hitTestAnnotation({ x: 200, y: 200 }, ops[0], 10), false);
+
+  const textOp = {
+    id: 't1',
+    tool: AnnotationTool.Text,
+    color: '#0f172a',
+    strokeWidth: 3,
+    text: 'Check here',
+    points: [
+      { x: 50, y: 50 },
+      { x: 160, y: 74 },
+    ],
+  };
+  assert.equal(hitTestAnnotation({ x: 100, y: 60 }, textOp, 8), true);
+  assert.equal(hitTestAnnotation({ x: 300, y: 300 }, textOp, 8), false);
+});
+
+test('computes 8x loupe edge auto-flipping, hex formatting, beautify sizing, and Ctrl+P reservation', () => {
+  assert.equal(formatHexRgb(15, 23, 42), '#0F172A');
+
+  const normal = computeLoupeLayout(100, 100, 1120, 620, 176, 176, 20);
+  assert.equal(normal.flippedLeft, false);
+  assert.equal(normal.flippedUp, false);
+  assert.equal(normal.boxX, 120);
+  assert.equal(normal.boxY, 120);
+
+  const edge = computeLoupeLayout(1100, 600, 1120, 620, 176, 176, 20);
+  assert.equal(edge.flippedLeft, true);
+  assert.equal(edge.flippedUp, true);
+  assert.ok(edge.boxX + edge.boxW <= 1120);
+  assert.ok(edge.boxY + edge.boxH <= 620);
+
+  assert.deepEqual(computeBeautifiedDimensions(500, 300, DEFAULT_BEAUTIFY_CONFIG), {
+    width: 500,
+    height: 300,
+  });
+  assert.deepEqual(
+    computeBeautifiedDimensions(500, 300, { ...DEFAULT_BEAUTIFY_CONFIG, enabled: true, padding: 40 }),
+    { width: 580, height: 380 }
+  );
+
+  // Ctrl+P reserved for Pin Snip, Ctrl+Alt+P preset remains allowed
+  const pinConflict = validateRecordedShortcut({ key: 'p', code: 'KeyP', ctrlKey: true });
+  assert.equal(pinConflict.valid, false);
+  assert.match(pinConflict.error ?? '', /Pin Snip/);
+
+  const presetAltP = validateRecordedShortcut({
+    key: 'p',
+    code: 'KeyP',
+    ctrlKey: true,
+    altKey: true,
+  });
+  assert.equal(presetAltP.valid, true);
+});
+
+test('parses Tesseract TSV OCR words, detects sensitive tokens, and parses QR payloads', () => {
+  const tsv = [
+    'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext',
+    '5\t1\t1\t1\t1\t1\t10\t20\t50\t16\t95\tEmail:',
+    '5\t1\t1\t1\t1\t2\t65\t20\t120\t16\t94\tsecops@snipclip.dev',
+    '5\t1\t1\t1\t2\t1\t10\t45\t42\t16\t92\tBearer',
+    '5\t1\t1\t1\t2\t2\t58\t45\t140\t16\t91\tsk_live_9876543210abcdef',
+    '5\t1\t1\t1\t3\t1\t10\t70\t80\t16\t93\t10.24.8.14',
+  ].join('\n');
+
+  const words = parseOcrTsv(tsv);
+  assert.equal(words.length, 5);
+  assert.equal(
+    joinOcrWords(words),
+    'Email: secops@snipclip.dev\nBearer sk_live_9876543210abcdef\n10.24.8.14'
+  );
+
+  const matches = findSensitiveOcrRegions(words, 800, 600);
+  assert.equal(matches.length, 3);
+  assert.equal(matches[0].kind, 'email');
+  assert.equal(matches[1].kind, 'token');
+  assert.equal(matches[2].kind, 'ipv4');
+
+  const qr = parseQrPayload('  https://github.com/ddastoor/SnipClip/releases/tag/v2.1.0  \n');
+  assert.equal(qr.found, true);
+  assert.equal(qr.isUrl, true);
+  assert.equal(parseQrPayload('   \n').found, false);
+});
+
+test('5-way release parity includes SHA256SUMS and optional Recommends without altering Depends', () => {
+  const rootDir = path.resolve(import.meta.dirname, '../..');
+  const releaseJson = JSON.parse(
+    fs.readFileSync(path.join(rootDir, 'src/data/releaseInfo.json'), 'utf-8')
+  );
+  const shaSumsText = fs.readFileSync(
+    path.join(rootDir, 'public/releases/SHA256SUMS'),
+    'utf-8'
+  ).trim();
+  const debBytes = fs.readFileSync(
+    path.join(rootDir, 'public/releases', releaseJson.debFilename)
+  );
+  const actualSha = crypto.createHash('sha256').update(debBytes).digest('hex');
+
+  assert.equal(shaSumsText, `${actualSha}  ${releaseJson.debFilename}`);
+  assert.equal(releaseJson.sha256sumLine, shaSumsText);
+
+  assert.equal(
+    releaseJson.depends,
+    'libc6 (>= 2.35), libgtk-3-0t64 | libgtk-3-0, libglib2.0-0t64 | libglib2.0-0, libcairo2, libx11-6'
+  );
+  for (const pkg of ['tesseract-ocr', 'zbar-tools', 'ffmpeg', 'wf-recorder']) {
+    assert.ok(releaseJson.recommends.includes(pkg), `Missing Recommends: ${pkg}`);
+    assert.ok(!releaseJson.depends.includes(pkg), `Optional pkg in Depends: ${pkg}`);
+  }
+});
+
+test('Text, Step re-sequencing, contrast, and hit-testing edge cases', () => {
+  assert.equal(textCalloutFontSize(0), 14);
+  assert.equal(textCalloutFontSize(100), 44);
+  assert.equal(stepBadgeRadius(0), 12);
+  assert.equal(stepBadgeRadius(100), 26);
+
+  assert.equal(getContrastingTextColor('not-a-hex'), '#ffffff');
+  assert.equal(getContrastingTextColor('#facc15'), '#0f172a');
+  assert.equal(getContrastingTextColor('#2563eb'), '#ffffff');
+
+  assert.equal(computeStepNumbers([]).size, 0);
+  const afterDeleteStep1 = [
+    { id: 'p1', tool: AnnotationTool.Pen, color: '#ef4444', strokeWidth: 3, points: [{ x: 5, y: 5 }] },
+    { id: 's2', tool: AnnotationTool.Step, color: '#2563eb', strokeWidth: 4, points: [{ x: 100, y: 80 }] },
+    { id: 's3', tool: AnnotationTool.Step, color: '#2563eb', strokeWidth: 4, points: [{ x: 160, y: 80 }] },
+  ];
+  const reseq = computeStepNumbers(afterDeleteStep1);
+  assert.equal(reseq.get('s2'), 1);
+  assert.equal(reseq.get('s3'), 2);
+  assert.equal(reseq.has('p1'), false);
+
+  const emptyStep = {
+    id: 'empty-step',
+    tool: AnnotationTool.Step,
+    color: '#ef4444',
+    strokeWidth: 4,
+    points: [],
+  };
+  assert.equal(hitTestAnnotation({ x: 0, y: 0 }, emptyStep, 10), false);
+
+  const stepBoundary = {
+    id: 'sb',
+    tool: AnnotationTool.Step,
+    color: '#ef4444',
+    strokeWidth: 4,
+    points: [{ x: 100, y: 100 }],
+  };
+  const expectedThresh = Math.max(10, stepBadgeRadius(4) + 4);
+  assert.equal(hitTestAnnotation({ x: 100 + expectedThresh, y: 100 }, stepBoundary, 10), true);
+  assert.equal(hitTestAnnotation({ x: 100 + expectedThresh + 1, y: 100 }, stepBoundary, 10), false);
+
+  const invertedText = {
+    id: 't-inv',
+    tool: AnnotationTool.Text,
+    color: '#0f172a',
+    strokeWidth: 3,
+    text: 'Inverted',
+    points: [
+      { x: 160, y: 74 },
+      { x: 50, y: 50 },
+    ],
+  };
+  assert.equal(hitTestAnnotation({ x: 105, y: 62 }, invertedText, 8), true);
+  assert.equal(hitTestAnnotation({ x: 40, y: 62 }, invertedText, 8), false);
+});
+
+test('Loupe edge flips, Beautify padding bounds, and formatHexRgb clamping', () => {
+  assert.equal(formatHexRgb(-5, 300, 10), '#00FF0A');
+
+  const rightOnly = computeLoupeLayout(1100, 100, 1120, 620, 176, 176, 20);
+  assert.equal(rightOnly.flippedLeft, true);
+  assert.equal(rightOnly.flippedUp, false);
+  assert.ok(rightOnly.boxX + rightOnly.boxW <= 1116);
+
+  const bottomOnly = computeLoupeLayout(100, 600, 1120, 620, 176, 176, 20);
+  assert.equal(bottomOnly.flippedLeft, false);
+  assert.equal(bottomOnly.flippedUp, true);
+  assert.ok(bottomOnly.boxY + bottomOnly.boxH <= 616);
+
+  const topLeft = computeLoupeLayout(0, 0, 1120, 620, 176, 176, 20);
+  assert.equal(topLeft.flippedLeft, false);
+  assert.equal(topLeft.flippedUp, false);
+  assert.equal(topLeft.boxX, 20);
+  assert.equal(topLeft.boxY, 20);
+
+  const tinyVp = computeLoupeLayout(40, 40, 80, 80, 176, 176, 20);
+  assert.ok(tinyVp.boxX >= 0 && tinyVp.boxY >= 0);
+
+  assert.deepEqual(
+    computeBeautifiedDimensions(0, 0, { ...DEFAULT_BEAUTIFY_CONFIG, enabled: true }),
+    { width: 0, height: 0 }
+  );
+  assert.deepEqual(
+    computeBeautifiedDimensions(400, 300, { ...DEFAULT_BEAUTIFY_CONFIG, enabled: true, padding: 2 }),
+    { width: 416, height: 316 }
+  );
+  assert.deepEqual(
+    computeBeautifiedDimensions(400, 300, { ...DEFAULT_BEAUTIFY_CONFIG, enabled: true, padding: 400 }),
+    { width: 720, height: 620 }
+  );
+});
+
+test('OCR TSV edge cases, multi-word phones, cross-line isolation, and QR parsing', () => {
+  assert.deepEqual(parseOcrTsv(''), []);
+  assert.equal(joinOcrWords([]), '');
+
+  const crlfTsv = [
+    'level\tpage_num\tblock_num\tpar_num\tline_num\tword_num\tleft\ttop\twidth\theight\tconf\ttext',
+    '4\t1\t1\t1\t1\t0\t0\t0\t400\t200\t-1\t',
+    '5\t1\t1\t1\t1\t1\t10\t10\t0\t16\t95\tZeroW',
+    '5\t1\t1\t1\t1\t2\t10\t10\t40\t16\t-1\tLowConf',
+    '5\t1\t1\t1\t1\t3\t10\t10\t40\t16\t95\t   ',
+    '5\t1\t1\t1\t1\t4\t10\t10\t40\t16\t95',
+    '5\t1\t1\t1\t1\t5\t10\t10\t35\t16\t95\t(415)',
+    '5\t1\t1\t1\t1\t6\t50\t10\t75\t16\t95\t555-0199',
+    '5\t1\t1\t1\t2\t1\t10\t35\t50\t16\t94\tBearer',
+    '5\t1\t1\t1\t3\t1\t10\t60\t180\t16\t94\tsk_live_9988776655443322',
+    '5\t1\t2\t1\t1\t1\t10\t90\t20\t16\t92\t+1',
+    '5\t1\t2\t1\t1\t2\t34\t90\t28\t16\t92\t415',
+    '5\t1\t2\t1\t1\t3\t66\t90\t74\t16\t92\t555-0199',
+    '5\t1\t2\t1\t2\t1\t380\t120\t50\t16\t93\t<ops@snipclip.dev>,',
+    '5\t1\t2\t1\t3\t1\t10\t150\t110\t16\t91\t[192.168.1.55]',
+    '5\t1\t2\t1\t4\t1\t10\t180\t190\t16\t91\tAPI_KEY=ghp_1234567890abcdef1234',
+  ].join('\r\n');
+
+  const words = parseOcrTsv(crlfTsv);
+  assert.equal(words.length, 10);
+  assert.ok(joinOcrWords(words).includes('(415) 555-0199\nBearer\nsk_live_9988776655443322\n+1 415 555-0199'));
+
+  assert.equal(isSensitiveEmail('<ops@snipclip.dev>,'), true);
+  assert.equal(isSensitiveEmail('@broken'), false);
+  assert.equal(isSensitiveIpv4('[192.168.1.55]'), true);
+  assert.equal(isSensitiveIpv4('256.0.0.1'), false);
+  assert.equal(isSensitiveIpv4('1.2.3'), false);
+  assert.equal(isSensitivePhone('2.1.0'), false);
+  assert.equal(isSensitivePhone('1920x1080'), false);
+  assert.equal(isSensitiveApiToken('API_KEY=ghp_1234567890abcdef1234'), true);
+  assert.equal(isSensitiveApiToken('eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0In0.sig12345'), true);
+  assert.equal(isSensitiveApiToken('AKIAIOSFODNN7EXAMPLE'), true);
+  assert.equal(isSensitiveApiToken('AIzaSyDummyKey1234567890'), true);
+  assert.equal(isSensitiveApiToken('short_tok'), false);
+
+  const matches = findSensitiveOcrRegions(words, 400, 300);
+  assert.equal(matches.length, 6);
+  assert.equal(matches[0].kind, 'phone');
+  assert.deepEqual(matches[0].bounds, { x: 10, y: 10, width: 115, height: 16 });
+  /* Cross-line Bearer on line 2 and token on line 3 MUST NOT merge */
+  assert.equal(matches[1].kind, 'token');
+  assert.deepEqual(matches[1].bounds, { x: 10, y: 60, width: 180, height: 16 });
+  assert.equal(matches[2].kind, 'phone');
+  assert.deepEqual(matches[2].bounds, { x: 10, y: 90, width: 130, height: 16 });
+  assert.equal(matches[3].kind, 'email');
+  assert.deepEqual(matches[3].bounds, { x: 380, y: 120, width: 20, height: 16 });
+  assert.equal(matches[4].kind, 'ipv4');
+  assert.equal(matches[5].kind, 'token');
+
+  const multiLineQr = parseQrPayload('  line1 \r\n\r\n  line2  \n');
+  assert.deepEqual(multiLineQr, { found: true, payload: 'line1\nline2', isUrl: false });
+  const upperHttpsQr = parseQrPayload('  HTTPS://github.com/ddastoor/SnipClip  ');
+  assert.deepEqual(upperHttpsQr, {
+    found: true,
+    payload: 'HTTPS://github.com/ddastoor/SnipClip',
+    isUrl: true,
+  });
+  const wifiQr = parseQrPayload('WIFI:T:WPA;S:Lab;;\n');
+  assert.deepEqual(wifiQr, { found: true, payload: 'WIFI:T:WPA;S:Lab;;', isUrl: false });
 });
