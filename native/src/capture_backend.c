@@ -581,14 +581,26 @@ bool sc_copy_text_to_clipboard(const char *text, const ScDisplaySession *session
 
     gsize text_len = strlen(text);
     if (text_len > 0) {
-        if (session && session->protocol == SC_PROTO_WAYLAND) {
+        bool is_wayland = false;
+        bool is_x11 = false;
+        if (session) {
+            is_wayland = (session->protocol == SC_PROTO_WAYLAND);
+            is_x11 = (session->protocol == SC_PROTO_X11);
+        } else {
+            GdkDisplay *disp = gdk_display_get_default();
+            const char *tname = disp ? G_OBJECT_TYPE_NAME(disp) : "";
+            is_wayland = (tname && strstr(tname, "Wayland") != NULL);
+            is_x11 = !is_wayland && (tname && strstr(tname, "X11") != NULL);
+        }
+
+        if (is_wayland) {
             gchar *wl = g_find_program_in_path("wl-copy");
             if (wl) {
                 g_free(wl);
                 gchar *argv[] = { "wl-copy", "--type", "text/plain;charset=utf-8", NULL };
                 pipe_png_to_daemon(argv, text, text_len);
             }
-        } else if (!session || session->protocol == SC_PROTO_X11) {
+        } else if (is_x11) {
             gchar *xc = g_find_program_in_path("xclip");
             if (xc) {
                 g_free(xc);

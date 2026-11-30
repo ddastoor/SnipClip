@@ -265,7 +265,8 @@ static gboolean on_overlay_key_press(GtkWidget *widget, GdkEventKey *event, gpoi
         overlay_cancel(ctx);
         return TRUE;
     }
-    if ((event->keyval == GDK_KEY_c || event->keyval == GDK_KEY_C) && ctx->has_pointer) {
+    guint mods = event->state & (GDK_CONTROL_MASK | GDK_MOD1_MASK | GDK_SUPER_MASK);
+    if (mods == 0 && (event->keyval == GDK_KEY_c || event->keyval == GDK_KEY_C) && ctx->has_pointer) {
         unsigned char r = 0, g = 0, b = 0;
         overlay_sample_pixel(ctx, ctx->curr_x, ctx->curr_y, NULL, NULL, &r, &g, &b);
         sc_format_hex_rgb(r, g, b, ctx->copied_hex, sizeof(ctx->copied_hex));
@@ -843,10 +844,25 @@ static void launch_overlay_internal(
     gtk_window_present(GTK_WINDOW(ctx->window));
 
     GdkWindow *gdk_win = gtk_widget_get_window(ctx->drawing_area);
+    ctx->curr_x = (double)logical_w / 2.0;
+    ctx->curr_y = (double)logical_h / 2.0;
+    ctx->has_pointer = true;
     if (gdk_win) {
-        GdkCursor *cross = gdk_cursor_new_for_display(gdk_window_get_display(gdk_win), GDK_CROSSHAIR);
+        GdkDisplay *disp = gdk_window_get_display(gdk_win);
+        GdkCursor *cross = gdk_cursor_new_for_display(disp, GDK_CROSSHAIR);
         gdk_window_set_cursor(gdk_win, cross);
         if (cross) g_object_unref(cross);
+
+        GdkSeat *seat = disp ? gdk_display_get_default_seat(disp) : NULL;
+        GdkDevice *ptr = seat ? gdk_seat_get_pointer(seat) : NULL;
+        if (ptr) {
+            gdouble px = 0.0, py = 0.0;
+            gdk_window_get_device_position_double(gdk_win, ptr, &px, &py, NULL);
+            if (px >= 0.0 && px < (double)logical_w && py >= 0.0 && py < (double)logical_h) {
+                ctx->curr_x = px;
+                ctx->curr_y = py;
+            }
+        }
     }
 }
 

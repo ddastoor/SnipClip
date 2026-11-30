@@ -961,14 +961,11 @@ static void on_record_region_selected(ScRect physical_region, void *user_data) {
         return;
     }
 
-    int ox = 0, oy = 0;
-    (void)ox;
-    (void)oy;
-    ScRect even = sc_recorder_even_rect(
-        physical_region,
-        physical_region.x + physical_region.width + 1,
-        physical_region.y + physical_region.height + 1
-    );
+    ScRect even = physical_region;
+    if (even.x < 0) even.x = 0;
+    if (even.y < 0) even.y = 0;
+    if (even.width >= 2) even.width &= ~1;
+    if (even.height >= 2) even.height &= ~1;
     if (even.width < 16 || even.height < 16) {
         app_present_window(app);
         app_set_status_message(app, "Recording region too small.");

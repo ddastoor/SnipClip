@@ -19,6 +19,7 @@
 
 #include "editor_canvas.h"
 #include "geometry.h"
+#include "pin_window.h"
 #include "snipclip_version.h"
 
 #define CANVAS_ORIGIN 16.0
@@ -831,6 +832,36 @@ static void test_features_text_step_beautify_crop_export_parity(void) {
     free_canvas(ed);
 }
 
+static int g_pin_closed_count = 0;
+
+static void on_test_pin_closed(ScPinWindow *pin, void *user_data) {
+    (void)pin;
+    (void)user_data;
+    g_pin_closed_count++;
+}
+
+static void test_pin_window_lifecycle(void) {
+    GdkPixbuf *pb = gdk_pixbuf_new(GDK_COLORSPACE_RGB, TRUE, 8, 120, 90);
+    CHECK(pb != NULL);
+    gdk_pixbuf_fill(pb, 0x38bdf8ffu);
+
+    g_pin_closed_count = 0;
+    ScDisplaySession sess = sc_detect_display_session();
+    ScPinWindow *pin = sc_pin_window_new(pb, &sess, on_test_pin_closed, NULL);
+    CHECK(pin != NULL);
+    g_object_unref(pb);
+
+    while (gtk_events_pending()) {
+        gtk_main_iteration_do(FALSE);
+    }
+    sc_pin_window_destroy(pin);
+    while (gtk_events_pending()) {
+        gtk_main_iteration_do(FALSE);
+    }
+    CHECK(g_pin_closed_count == 1);
+    CHECK(sc_pin_window_new(NULL, &sess, on_test_pin_closed, NULL) == NULL);
+}
+
 int main(int argc, char **argv) {
     if (!gtk_init_check(&argc, &argv)) {
         printf("SKIP: test_editor_gtk requires a display (run under xvfb-run).\n");
@@ -846,6 +877,7 @@ int main(int argc, char **argv) {
     test_ruler_snap();
     test_text_step_redact_and_beautify();
     test_features_text_step_beautify_crop_export_parity();
+    test_pin_window_lifecycle();
 
     printf("PASS: All %d GTK 3 / Cairo editor canvas checks succeeded (v%s).\n", g_checks, SNIPCLIP_VERSION);
     return 0;

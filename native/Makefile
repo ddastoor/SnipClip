@@ -41,7 +41,10 @@ TEST_SRCS := \
 GTK_TEST_SRCS := \
 	tests/test_editor_gtk.c \
 	src/editor_canvas.c \
-	src/geometry.c
+	src/geometry.c \
+	src/pin_window.c \
+	src/capture_backend.c \
+	src/display_detect.c
 
 .PHONY: all clean test test-gtk
 

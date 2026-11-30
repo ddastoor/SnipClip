@@ -17,9 +17,9 @@ on:
   workflow_dispatch:
     inputs:
       release_version:
-        description: "Semantic version for the .deb release (e.g., 2.1.0)"
+        description: "Semantic version for the .deb release (e.g., 2.2.0)"
         required: true
-        default: "2.1.0"
+        default: "2.2.0"
 
 permissions:
   contents: write
@@ -97,7 +97,7 @@ jobs:
           body: |
             ## SnipClip ${{ steps.meta.outputs.tag }} — Native Compiled GTK 3 Debian/Ubuntu Installer (.deb)
 
-            Natively compiled C11 + GTK 3 + Cairo Windows 11 Snipping Tool clone for Debian-based Linux distributions (**Debian 12/13**, **Ubuntu 22.04 / 24.04 / 24.10 / 25.04**, **Kubuntu**, **Linux Mint 21/22**, **Pop!_OS**, **Kali**, **Zorin OS**, **MX Linux**) with automatic **X11** and **Wayland** startup detection.
+            Natively compiled C11 + GTK 3 + Cairo Windows 11 Snipping Tool clone for Debian-based Linux distributions (**Debian 12/13**, **Ubuntu 22.04 / 24.04 / 24.10 / 25.04**, **Kubuntu**, **Linux Mint 21/22**, **Pop!_OS**, **Kali**, **Zorin OS**, **MX Linux**) with automatic **X11** and **Wayland** startup detection, Text/Step badges, offline OCR Text Actions & Auto-Redact, `8x` Pixel Loupe & `#HEX` color picker, Always-on-Top Pin window, Beautify frame, QR scanner, `--background` autostart & `StatusNotifierItem` tray, and Snip/Screen-Record mode.
 
             ### Graphical Installation & Launch (Zero Command Line Required)
             1. Download **`${{ steps.meta.outputs.deb_file }}`** below.

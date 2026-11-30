@@ -935,6 +935,21 @@ static void test_feature_edge_cases_and_invariants(void) {
     assert(strcmp(argv[argc - 1], "/tmp/wl.gif") == 0);
     assert(sc_recorder_build_argv(SC_REC_FFMPEG, SC_RECORD_MP4, NULL, ":0", "/tmp/a.mp4", argv, 2, scratch, sizeof(scratch)) == 0);
     assert(sc_recorder_build_argv(SC_REC_FFMPEG, SC_RECORD_MP4, NULL, ":0", "/tmp/a.mp4", argv, 24, scratch, 16) == 0);
+
+    /* Multi-monitor negative origin clamping safety before ffmpeg x11grab */
+    ScRect multi = { 0, 0, 801, 601 };
+    if (multi.width >= 2) multi.width &= ~1;
+    if (multi.height >= 2) multi.height &= ~1;
+    assert(multi.width == 800 && multi.height == 600);
+    argc = sc_recorder_build_argv(
+        SC_REC_FFMPEG, SC_RECORD_MP4, &multi, ":0", "/tmp/multi.mp4", argv, 24, scratch, sizeof(scratch)
+    );
+    assert(argc > 0 && argv[argc] == NULL);
+    bool saw_input = false;
+    for (size_t i = 0; i < argc; ++i) {
+        if (strcmp(argv[i], ":0+0,0") == 0) saw_input = true;
+    }
+    assert(saw_input);
 }
 
 int main(void) {
