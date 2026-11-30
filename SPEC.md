@@ -1,7 +1,7 @@
-<!-- spec-baseline-commit: a5d5dc6565a62d9e5db3c1b548aa88b53b00dfcb -->
+<!-- spec-baseline-commit: 4d292c40a5fc73a719238f8482221328f4423282 -->
 # SnipClip — Exhaustive "As-Is" System Specification (`v2.2.0`)
 
-> **Document Scope & Ground-Truth Guarantee**: This specification documents the exact, verified **as-is** implementation of the `ddastoor/SnipClip` repository (`main`, version `2.2.0`, baseline commit `a5d5dc6565a62d9e5db3c1b548aa88b53b00dfcb`). Every file path, C struct, GTK widget hierarchy, TypeScript symbol, CLI flag, GDBus call, Debian packaging rule, environment variable, CI workflow, and test assertion below has been verified directly against source files in the repository.
+> **Document Scope & Ground-Truth Guarantee**: This specification documents the exact, verified **as-is** implementation of the `ddastoor/SnipClip` repository (`main`, version `2.2.0`, baseline commit `4d292c40a5fc73a719238f8482221328f4423282`). Every file path, C struct, GTK widget hierarchy, TypeScript symbol, CLI flag, GDBus call, Debian packaging rule, environment variable, CI workflow, and test assertion below has been verified directly against source files in the repository.
 
 ---
 
@@ -65,7 +65,7 @@ The repository implements a **dual-surface architecture** synchronized to a sing
 | **Node.js & npm** | Node.js `v22.23.5`, `npm 10.9.9` | Node.js `22` (`actions/setup-node@v4` in `ci.yml`; omitted in `release-deb.yml`) | Web Workbench dev server, production bundle, `node:test`, and `vitest` UI runner |
 
 > [!IMPORTANT]
-> **ABI Portability Distinction (`GLIBC_2.38` vs `GLIBC_2.36`)**: Because `public/releases/snipclip_2.2.0_amd64.deb` currently committed in Git (`sha256: 2badbfdc49284dec1a181067abf45f010cba64edfc053d702c4b3795fead4b28`, `81,272` bytes, built `2026-11-30T05:53:27Z`) was built on a `GLIBC 2.39` host with `-D_FORTIFY_SOURCE=2`, `objdump -T` shows its embedded `/usr/bin/snipclip` (`182,488` bytes) references `GLIBC_2.38`. Consequently, the in-repo `.deb` binary executes natively on Ubuntu 24.04+, Zorin OS, Mint 22, and Debian 13+, whereas official GitHub Release `.deb` assets built by `.github/workflows/release-deb.yml` inside `debian:bookworm` cap symbols at `<= GLIBC_2.36` so they also run on Debian 12 and Ubuntu 22.04.
+> **ABI Portability Distinction (`GLIBC_2.38` vs `GLIBC_2.36`)**: Because `public/releases/snipclip_2.2.0_amd64.deb` currently committed in Git (`sha256: 2badbfdc49284dec1a181067abf45f010cba64edfc053d702c4b3795fead4b28`, `81,272` bytes, built `2026-11-30T05:53:27Z`) was built on a `GLIBC 2.39` host with `-D_FORTIFY_SOURCE=2`, `objdump -T` shows its embedded `/usr/bin/snipclip` (`182,488` bytes) references `GLIBC_2.38`. Consequently, the in-repo `.deb` binary executes natively on Ubuntu 24.04+, Zorin OS, Mint 22, and Debian 13+, whereas the official `v2.2.0` GitHub Release `.deb` asset (`81,996` bytes, published at [`github.com/ddastoor/SnipClip/releases/tag/v2.2.0`](https://github.com/ddastoor/SnipClip/releases/tag/v2.2.0)) built by `.github/workflows/release-deb.yml` inside `debian:bookworm` caps symbols at `<= GLIBC_2.36` so it also runs on Debian 12 and Ubuntu 22.04.
 
 ### 2.2 Web Workbench `package.json` Dependencies
 
@@ -412,7 +412,7 @@ sequenceDiagram
 ### 4.4 Detailed Application Lifecycle & Concurrency Model
 
 #### Native GTK 3 Binary (`native/src/main.c`)
-1. **Process Identity, `config.ini` Load & Resilient CLI Parsing (`main.c:2296–2372`)**:
+1. **Process Identity, `config.ini` Load & Resilient CLI Parsing (`main.c:2293–2369`)**:
    - Sets `g_set_prgname("snipclip")` and `g_set_application_name("SnipClip")` so Wayland compositors and X11 window managers match `StartupWMClass=snipclip` in `snipclip.desktop`.
    - Initializes `ScConfig` defaults (`rectangle`, `0s`, `Ctrl+Shift+S`), resolves `$XDG_CONFIG_HOME/snipclip/config.ini` (fallback `~/.config/snipclip/config.ini`) via `sc_config_default_path()`, and silently loads saved preferences via `sc_config_load()` **before** parsing `argv` so explicit CLI flags override disk settings for that run without overwriting `config.ini`.
    - Iterates `argv[1..argc-1]` handling `-h`/`--help`, `-v`/`--version`, `--detect-display`, `--print-ui-metrics`, `--capture-now`, `--background`, `-m`/`--mode[=]` (`rectangle|window|fullscreen|freeform`), `-d`/`--delay[=]` (`0|3|5|10`), and `--shortcut[=]` (supporting human specs including `Ctrl++`, `Ctrl+Plus`, `Ctrl+-`, `PrtSc`, and GTK `<Control><Shift>s` syntax, while rejecting reserved editor chords `Ctrl+Z`, `Ctrl+Shift+Z`, `Ctrl+Y`, `Ctrl+C`, `Ctrl+S`, `Ctrl+N`, `Ctrl+O`, and `Ctrl+P`).
@@ -430,11 +430,11 @@ sequenceDiagram
      7. Discovered live X11 UNIX socket (`/tmp/.X11-unix/X0`) -> `SC_PROTO_X11`.
      8. Fallback -> `SC_PROTO_HEADLESS` (`gdk_backend = "broadway"`).
    - If `--detect-display` was passed, formats JSON via `sc_format_display_session_json()` (escaping quotes, backslashes, and `< 0x20` control bytes as `\u00XX`), prints to `stdout`, and exits `0`.
-3. **Environment Bootstrap, `gtk_init_check` Reconciliation, Hotkeys & Tray (`main.c:2382–2490`)**:
+3. **Environment Bootstrap, `gtk_init_check` Reconciliation, Hotkeys & Tray (`main.c:2379–2487`)**:
    - `sc_bootstrap_display_env()` sets `GDK_BACKEND` (`"wayland,x11"` or `"x11"`) only when unset/empty and backfills blank `WAYLAND_DISPLAY`, `XDG_RUNTIME_DIR`, or `DISPLAY`.
    - Calls `gtk_init_check(&argc, &argv)` (prints error to `stderr` and exits `1` if unreachable), reconciles session state against `G_OBJECT_TYPE_NAME(gdk_display_get_default())` via `sc_reconcile_with_gdk_backend_name()`, and installs `quiet_monitorless_gdk_log` on `"Gdk"` `G_LOG_LEVEL_CRITICAL` when `gdk_display_get_n_monitors(disp) == 0` to silence benign `gdk_monitor_get_scale_factor` messages on headless/nested Wayland compositors.
    - Registers system-wide capture hotkeys via `sc_global_hotkey_new()` + `sc_global_hotkey_bind()` (skipped during `--print-ui-metrics`), and when `app.background_mode` is true, launches asynchronous GDBus `org.kde.StatusNotifierItem` via `sc_tray_sni_new()`.
-4. **Dual-Mode Window Construction (`build_main_window`, `main.c:1829–2263`)**:
+4. **Dual-Mode Window Construction (`build_main_window`, `main.c:1826–2260`)**:
    - Loads `APP_CSS` at `GTK_STYLE_PROVIDER_PRIORITY_APPLICATION` and builds the 5-row vertical `GtkBox`:
      - **Row 1 (`cmd_bar`)**: `+ New` (switches to `● Rec` in Record mode), `Snip` / `Rec` mode pills, Mode `GtkComboBoxText`, Delay `GtkComboBoxText` (swapped in-place with `record_format_combo` `MP4`/`WebM`/`GIF`, `record_timer_lbl` `00:00`, and `Stop & Save` button so `launcher_min_w` stays `<= 460`), expanding spacer, `editor_actions_box` (`Undo`, `Redo`, `Copy`, `Save` — hidden in launcher mode), `Open` button, and `⋯` `GtkMenuButton` popover containing `Open Image (Ctrl+O)` (with trailing three-dot ellipsis), `Shortcut: <label>` (with trailing three-dot ellipsis), `Close Current Snip`, `"Start in background at login"` `GtkCheckButton` wired to `autostart.c`, a horizontal separator, `Display & Version (<PROTO> · v<VER>)`, and `Quit SnipClip`.
      - **Row 2 (`annot_scroll`)**: Horizontally scrollable (`GTK_POLICY_AUTOMATIC`, `GTK_POLICY_NEVER`) strip with 12 tool buttons (`Pen`, `Highlight`, `Eraser`, `Rect`, `Ellipse`, `Line`, `Arrow`, `Text`, `Step`, `Redact`, `Blur`, `Crop`), `Ruler` toggle, `GtkColorButton` (`#ef4444` default), `GtkScale` stroke width (`1..16`, default `3`), `Clear Ink`, separator, `Text Actions` popover (`Copy All Text`, `Auto-Redact Sensitive Text`), `Scan QR`, `Beautify` toggle + style selector (`Ocean`, `Sunset`, `Slate`, `Mint`), and `Pin` (`Ctrl+P`) — hidden in launcher mode.
@@ -442,7 +442,7 @@ sequenceDiagram
      - **Row 4 (`scroll`)**: `GtkScrolledWindow` wrapping `ScEditorCanvas`'s `GtkDrawingArea`.
      - **Row 5 (`status_bar`)**: Session summary, status message, dimensions (`"W x H px"`), and zoom percentage (`"100%"`) — hidden in launcher mode.
    - Computes initial window size via `sc_compute_window_size()`: `460×200` when empty; `clamp(image_w + 48, 560, 0.80 * workarea_w) × clamp(image_h + 136, 380, 0.80 * workarea_h)` when an image is loaded. When `--background` is passed, keeps `app->window` hidden until a snip completes or is cancelled from a previously visible window, and `on_window_delete` hides instead of destroying the window.
-5. **Teardown (`on_window_destroy` at `main.c:1743–1788` & Post-`gtk_main()` at `main.c:2492–2501`)**:
+5. **Teardown (`on_window_destroy` at `main.c:1740–1785` & Post-`gtk_main()` at `main.c:2489–2499`)**:
    - On window destruction, `on_window_destroy()` removes active `countdown_timer_id`, `grab_timer_id`, `record_timer_id`, and `record_watch_id`, sends `SIGTERM` to any active `record_pid`, destroys any open `ScPinWindow` instances in `app->pinned_windows`, frees `app->tray_sni` and `app->hotkey`, and calls `gtk_main_quit()`.
    - After `gtk_main()` returns, `main()` guards against un-freed `app.tray_sni` and `app.hotkey`, frees `app.editor` via `sc_editor_canvas_free()`, and returns `0`.
 
@@ -615,27 +615,167 @@ Generated automatically by `scripts/build-deb.sh` (lines 263–280) and verified
 
 ### 6.4 Public Internal Library & Module API Signatures
 
-#### Native C Headers (`native/include/*.h`)
-- **`geometry.h` (`21`)**: `sc_normalize_rect`, `sc_scale_rect_to_pixbuf`, `sc_polygon_bbox`, `sc_point_in_polygon`, `sc_compute_arrow_wings`, `sc_fit_ruler_to_canvas`, `sc_point_inside_ruler`, `sc_snap_point_to_ruler`, `sc_distance_to_segment`, `sc_hit_test_annotation`, `sc_compute_window_size`, `sc_snip_mode_to_string`, `sc_snip_mode_from_string`, `sc_text_font_size`, `sc_step_badge_radius`, `sc_count_step_items`, `sc_step_number_at_index`, `sc_color_is_light`, `sc_compute_loupe_layout`, `sc_format_hex_rgb`, `sc_beautify_init_defaults`, `sc_compute_beautify_dimensions` (`22` total).
-- **`display_detect.h` (`9`)**: `sc_detect_display_session_custom`, `sc_detect_display_session`, `sc_bootstrap_display_env`, `sc_reconcile_with_gdk_backend_name`, `sc_format_display_session_json`, `sc_normalize_launcher_path`, `sc_has_binary_in_path`, `sc_desktop_is_wlroots`, `sc_wayland_capture_plan`.
-- **`ocr_redact.h` (`8`)**: `sc_ocr_parse_tsv`, `sc_ocr_join_text`, `sc_ocr_find_sensitive_matches`, `sc_ocr_is_email`, `sc_ocr_is_phone`, `sc_ocr_is_ipv4`, `sc_ocr_is_api_token`, `sc_qr_parse_raw_output`.
-- **`native/include/autostart.h` (`4`)**: `sc_autostart_resolve_path_custom`, `sc_autostart_default_path`, `sc_autostart_is_enabled`, `sc_autostart_set_enabled`.
-- **`recorder.h` (`6`)**: `sc_record_format_to_string`, `sc_record_format_ext`, `sc_record_format_from_string`, `sc_recorder_select_backend`, `sc_recorder_even_rect`, `sc_recorder_build_argv`.
-- **`native/include/capture_backend.h` (`5`)**: `sc_capture_desktop_pixbuf`, `sc_capture_wayland_window_interactive`, `sc_enumerate_x11_windows`, `sc_copy_pixbuf_to_clipboard`, `sc_copy_text_to_clipboard`.
-- **`config_store.h` (`6`)**: `sc_config_init_defaults`, `sc_config_is_valid_delay`, `sc_config_resolve_path_custom`, `sc_config_default_path`, `sc_config_load`, `sc_config_save`.
-- **`native/include/editor_canvas.h` (`32`)**: All `26` baseline canvas APIs plus `sc_editor_add_text_annotation`, `sc_editor_add_step_annotation`, `sc_editor_add_redact_rects`, `sc_editor_set_beautify`, `sc_editor_get_beautify`, `sc_editor_render_unframed_pixbuf`.
-- **`native/include/overlay.h` (`3`)**: `sc_launch_capture_overlay`, `sc_overlay_set_color_copied_callback`, `sc_launch_region_overlay`.
-- **`pin_window.h` (`2`)**: `sc_pin_window_new`, `sc_pin_window_destroy`.
-- **`global_hotkey.h` (`4`)**: `sc_global_hotkey_new`, `sc_global_hotkey_bind`, `sc_global_hotkey_x11_conflicts`, `sc_global_hotkey_free`.
-- **`native/include/tray_sni.h` (`3`)**: `sc_tray_sni_new`, `sc_tray_sni_is_registered`, `sc_tray_sni_free`.
+#### Native C Headers (All 13 Headers in `native/include/*.h`)
+- **`native/include/snipclip_version.h` (`6` `#define` constants)**: `SNIPCLIP_NAME` (`"SnipClip"`), `SNIPCLIP_PKG_NAME` (`"snipclip"`), `SNIPCLIP_VERSION` (`"2.2.0"`), `SNIPCLIP_DEB_ARCH` (`"amd64"`), `SNIPCLIP_DEB_FILENAME` (`"snipclip_2.2.0_amd64.deb"`), `SNIPCLIP_RELEASE_TAG` (`"v2.2.0"`).
+- **`native/include/geometry.h` (`7` `#define` constants + `22` functions)**:
+  - Constants: `SC_TOOL_COUNT = 12`, `SC_LAUNCHER_WIDTH = 460`, `SC_LAUNCHER_HEIGHT = 200`, `SC_EDITOR_MIN_WIDTH = 560`, `SC_EDITOR_MIN_HEIGHT = 380`, `SC_EDITOR_CHROME_W = 48`, `SC_EDITOR_CHROME_H = 136`.
+  - Functions:
+    - `ScRect sc_normalize_rect(double x1, double y1, double x2, double y2, int max_w, int max_h)`
+    - `ScRect sc_scale_rect_to_pixbuf(ScRect logical_rect, int logical_w, int logical_h, int pixbuf_w, int pixbuf_h)`
+    - `bool sc_polygon_bbox(const ScPoint *pts, size_t count, int max_w, int max_h, ScRect *out_rect)`
+    - `bool sc_point_in_polygon(double px, double py, const ScPoint *pts, size_t count)`
+    - `void sc_compute_arrow_wings(double x1, double y1, double x2, double y2, double stroke_width, ScPoint *out_left, ScPoint *out_right)`
+    - `ScRuler sc_fit_ruler_to_canvas(int canvas_w, int canvas_h, bool visible, double angle_deg)`
+    - `bool sc_point_inside_ruler(double px, double py, const ScRuler *ruler)`
+    - `ScPoint sc_snap_point_to_ruler(double px, double py, const ScRuler *ruler, double snap_threshold)`
+    - `double sc_distance_to_segment(double px, double py, double ax, double ay, double bx, double by)`
+    - `bool sc_hit_test_annotation(double px, double py, ScToolKind kind, const ScPoint *pts, size_t count, double threshold)`
+    - `void sc_compute_window_size(int image_w, int image_h, int workarea_w, int workarea_h, int *out_w, int *out_h)`
+    - `const char *sc_snip_mode_to_string(ScSnipMode mode)`
+    - `bool sc_snip_mode_from_string(const char *str, ScSnipMode *out_mode)`
+    - `double sc_text_font_size(double stroke_width)`
+    - `double sc_step_badge_radius(double stroke_width)`
+    - `int sc_count_step_items(const ScToolKind *kinds, size_t count)`
+    - `int sc_step_number_at_index(const ScToolKind *kinds, size_t count, size_t index)`
+    - `bool sc_color_is_light(double r, double g, double b)`
+    - `ScLoupeLayout sc_compute_loupe_layout(double cursor_x, double cursor_y, int viewport_w, int viewport_h, int loupe_w, int loupe_h, int offset_px)`
+    - `void sc_format_hex_rgb(unsigned char r, unsigned char g, unsigned char b, char *out, size_t out_size)`
+    - `void sc_beautify_init_defaults(ScBeautifyConfig *cfg)`
+    - `void sc_compute_beautify_dimensions(int image_w, int image_h, const ScBeautifyConfig *cfg, int *out_w, int *out_h)`
+- **`native/include/display_detect.h` (`1` constant + `2` callback `typedef`s + `9` functions)**:
+  - Constant & Callbacks: `SC_WL_CAPTURE_MAX_STEPS = 5`, `typedef const char *(*ScGetenvFn)(const char *name, void *user_data)`, `typedef bool (*ScHasBinaryFn)(const char *bin_name, void *user_data)`.
+  - Functions:
+    - `ScDisplaySession sc_detect_display_session_custom(ScGetenvFn getenv_fn, ScHasBinaryFn has_bin_fn, const char *discovered_wayland_sock, const char *discovered_x11_sock, const char *loginctl_type, void *user_data)`
+    - `ScDisplaySession sc_detect_display_session(void)`
+    - `void sc_bootstrap_display_env(const ScDisplaySession *session)`
+    - `void sc_reconcile_with_gdk_backend_name(ScDisplaySession *session, const char *gdk_type_name)`
+    - `int sc_format_display_session_json(const ScDisplaySession *session, char *buf, size_t buf_size)`
+    - `bool sc_normalize_launcher_path(const char *raw_arg, char *out_path, size_t out_size)`
+    - `bool sc_has_binary_in_path(const char *bin_name, void *user_data)`
+    - `bool sc_desktop_is_wlroots(const char *desktop_environment)`
+    - `size_t sc_wayland_capture_plan(const char *desktop_environment, ScHasBinaryFn has_bin_fn, void *user_data, ScWaylandCaptureStep *out_steps, size_t max_steps)`
+- **`native/include/ocr_redact.h` (`SC_OCR_WORD_MAX = 128` + `8` functions)**:
+  - `size_t sc_ocr_parse_tsv(const char *tsv, ScOcrWord *out_words, size_t max_words)`
+  - `size_t sc_ocr_join_text(const ScOcrWord *words, size_t word_count, char *out_buf, size_t buf_size)`
+  - `size_t sc_ocr_find_sensitive_matches(const ScOcrWord *words, size_t word_count, int image_w, int image_h, ScOcrSensitiveMatch *out_matches, size_t max_matches)`
+  - `bool sc_ocr_is_email(const char *s)`
+  - `bool sc_ocr_is_phone(const char *s)`
+  - `bool sc_ocr_is_ipv4(const char *s)`
+  - `bool sc_ocr_is_api_token(const char *s)`
+  - `bool sc_qr_parse_raw_output(const char *raw_stdout, char *out_payload, size_t out_size, bool *out_is_url)`
+- **`native/include/autostart.h` (`4` functions)**:
+  - `bool sc_autostart_resolve_path_custom(const char *xdg_config_home, const char *home, char *out, size_t out_size)`
+  - `bool sc_autostart_default_path(char *out, size_t out_size)`
+  - `bool sc_autostart_is_enabled(const char *desktop_file_path)`
+  - `bool sc_autostart_set_enabled(const char *desktop_file_path, bool enabled)`
+- **`native/include/recorder.h` (`6` functions)**:
+  - `const char *sc_record_format_to_string(ScRecordFormat fmt)`
+  - `const char *sc_record_format_ext(ScRecordFormat fmt)`
+  - `bool sc_record_format_from_string(const char *str, ScRecordFormat *out_fmt)`
+  - `ScRecorderBackend sc_recorder_select_backend(ScDisplayProtocol proto, ScHasBinaryFn has_bin_fn, void *user_data)`
+  - `ScRect sc_recorder_even_rect(ScRect r, int max_w, int max_h)`
+  - `size_t sc_recorder_build_argv(ScRecorderBackend backend, ScRecordFormat fmt, const ScRect *region, const char *x11_display, const char *output_path, const char **out_argv, size_t max_args, char *scratch, size_t scratch_sz)`
+- **`native/include/capture_backend.h` (`SC_MAX_WINDOWS = 128` + `5` functions)**:
+  - `GdkPixbuf *sc_capture_desktop_pixbuf(const ScDisplaySession *session, bool interactive_window, int *out_origin_x, int *out_origin_y)`
+  - `GdkPixbuf *sc_capture_wayland_window_interactive(void)`
+  - `size_t sc_enumerate_x11_windows(ScWindowInfo *out_windows, size_t max_windows)`
+  - `bool sc_copy_pixbuf_to_clipboard(GdkPixbuf *pixbuf, const ScDisplaySession *session)`
+  - `bool sc_copy_text_to_clipboard(const char *text, const ScDisplaySession *session)`
+- **`native/include/config_store.h` (`2` constants + `6` functions)**:
+  - Constants: `SC_CONFIG_SHORTCUT_MAX = 64`, `SC_CONFIG_DEFAULT_SHORTCUT = "Ctrl+Shift+S"`.
+  - Functions:
+    - `void sc_config_init_defaults(ScConfig *cfg)`
+    - `bool sc_config_is_valid_delay(int delay_seconds)`
+    - `bool sc_config_resolve_path_custom(const char *xdg_config_home, const char *home, char *out, size_t out_size)`
+    - `bool sc_config_default_path(char *out, size_t out_size)`
+    - `bool sc_config_load(const char *path, ScConfig *cfg)`
+    - `bool sc_config_save(const char *path, const ScConfig *cfg)`
+- **`native/include/editor_canvas.h` (`SC_MAX_HISTORY = 40`, `ScEditorStateCb` + `32` functions)**:
+  - Callback: `typedef void (*ScEditorStateCb)(void *user_data)`.
+  - Lifecycle & Pixbuf State: `ScEditorCanvas *sc_editor_canvas_new(ScEditorStateCb on_state_changed, void *user_data)`, `void sc_editor_canvas_free(ScEditorCanvas *ed)`, `GtkWidget *sc_editor_canvas_widget(ScEditorCanvas *ed)`, `void sc_editor_set_pixbuf(ScEditorCanvas *ed, GdkPixbuf *pixbuf)`, `void sc_editor_reset_to_empty(ScEditorCanvas *ed)`, `bool sc_editor_has_image(const ScEditorCanvas *ed)`, `void sc_editor_get_dimensions(const ScEditorCanvas *ed, int *out_w, int *out_h)`.
+  - Tool, Ink, Ruler & Viewport Accessors: `void sc_editor_set_tool(ScEditorCanvas *ed, ScToolKind tool)`, `ScToolKind sc_editor_get_tool(const ScEditorCanvas *ed)`, `void sc_editor_set_color_rgba(ScEditorCanvas *ed, const GdkRGBA *rgba)`, `void sc_editor_get_color_rgba(const ScEditorCanvas *ed, GdkRGBA *out_rgba)`, `void sc_editor_set_stroke_width(ScEditorCanvas *ed, double width)`, `double sc_editor_get_stroke_width(const ScEditorCanvas *ed)`, `void sc_editor_set_ruler_visible(ScEditorCanvas *ed, bool visible)`, `bool sc_editor_get_ruler_visible(const ScEditorCanvas *ed)`, `void sc_editor_set_zoom(ScEditorCanvas *ed, double zoom)`, `double sc_editor_get_zoom(const ScEditorCanvas *ed)`.
+  - History, Crop & Rendering: `bool sc_editor_can_undo(const ScEditorCanvas *ed)`, `bool sc_editor_can_redo(const ScEditorCanvas *ed)`, `void sc_editor_undo(ScEditorCanvas *ed)`, `void sc_editor_redo(ScEditorCanvas *ed)`, `void sc_editor_clear_ink(ScEditorCanvas *ed)`, `bool sc_editor_is_crop_active(const ScEditorCanvas *ed)`, `void sc_editor_apply_crop(ScEditorCanvas *ed)`, `void sc_editor_cancel_crop(ScEditorCanvas *ed)`, `GdkPixbuf *sc_editor_render_pixbuf(const ScEditorCanvas *ed)`, `GdkPixbuf *sc_editor_render_unframed_pixbuf(const ScEditorCanvas *ed)`.
+  - `v2.2.0` Programmatic Annotation & Beautify Helpers: `void sc_editor_add_text_annotation(ScEditorCanvas *ed, double x, double y, const char *text)`, `void sc_editor_add_step_annotation(ScEditorCanvas *ed, double x, double y)`, `void sc_editor_add_redact_rects(ScEditorCanvas *ed, const ScRect *rects, size_t count)`, `void sc_editor_set_beautify(ScEditorCanvas *ed, const ScBeautifyConfig *cfg)`, `void sc_editor_get_beautify(const ScEditorCanvas *ed, ScBeautifyConfig *out_cfg)`.
+- **`native/include/overlay.h` (`5` callback `typedef`s + `3` functions)**:
+  - Callbacks: `typedef void (*ScSnipCompletedFn)(GdkPixbuf *captured, ScSnipMode mode, void *user_data)`, `typedef void (*ScSnipCancelledFn)(void *user_data)`, `typedef void (*ScSnipWindowRecaptureFn)(void *user_data)`, `typedef void (*ScColorCopiedFn)(const char *hex_color, void *user_data)`, `typedef void (*ScRegionSelectedFn)(ScRect physical_region, void *user_data)`.
+  - Functions:
+    - `void sc_launch_capture_overlay(GdkPixbuf *desktop_pixbuf, int origin_x, int origin_y, ScSnipMode initial_mode, const ScWindowInfo *windows, size_t window_count, ScSnipCompletedFn on_completed, ScSnipCancelledFn on_cancelled, ScSnipWindowRecaptureFn on_window_recapture, void *user_data)`
+    - `void sc_overlay_set_color_copied_callback(ScColorCopiedFn cb, void *user_data)`
+    - `void sc_launch_region_overlay(GdkPixbuf *desktop_pixbuf, int origin_x, int origin_y, bool fullscreen_default, ScRegionSelectedFn on_selected, ScSnipCancelledFn on_cancelled, void *user_data)`
+- **`native/include/pin_window.h` (`1` callback `typedef` + `2` functions)**:
+  - Callback: `typedef void (*ScPinClosedFn)(ScPinWindow *pin, void *user_data)`.
+  - Functions: `ScPinWindow *sc_pin_window_new(GdkPixbuf *pixbuf, const ScDisplaySession *session, ScPinClosedFn on_closed, void *user_data)`, `void sc_pin_window_destroy(ScPinWindow *pin)`.
+- **`native/include/global_hotkey.h` (`1` callback `typedef` + `4` functions)**:
+  - Callback: `typedef void (*ScHotkeyActivatedFn)(void *user_data)`.
+  - Functions: `ScGlobalHotkey *sc_global_hotkey_new(const ScDisplaySession *session, ScHotkeyActivatedFn on_activated, void *user_data)`, `bool sc_global_hotkey_bind(ScGlobalHotkey *hk, guint custom_keyval, GdkModifierType custom_mods)`, `int sc_global_hotkey_x11_conflicts(const ScGlobalHotkey *hk)`, `void sc_global_hotkey_free(ScGlobalHotkey *hk)`.
+- **`native/include/tray_sni.h` (`1` callback struct + `3` functions)**:
+  - Struct: `ScTrayCallbacks { void (*on_new_snip)(void *user_data); void (*on_open_window)(void *user_data); void (*on_quit)(void *user_data); }`.
+  - Functions: `ScTraySni *sc_tray_sni_new(const ScTrayCallbacks *cbs, void *user_data)`, `bool sc_tray_sni_is_registered(const ScTraySni *tray)`, `void sc_tray_sni_free(ScTraySni *tray)`.
 
 #### TypeScript Module Exports (`src/` & `src/vite-env.d.ts`)
-- **`src/utils/snipEngine.ts`**: `9` constants (`LAUNCHER_WINDOW_WIDTH`, `LAUNCHER_WINDOW_HEIGHT`, `EDITOR_MIN_WIDTH`, `EDITOR_MIN_HEIGHT`, `EDITOR_CHROME_WIDTH`, `EDITOR_CHROME_HEIGHT`, `DEFAULT_CUSTOM_SHORTCUT`, `SHORTCUT_PRESETS`, `DEFAULT_BEAUTIFY_CONFIG`) and `24` pure non-throwing functions (`computeSnipWindowDimensions`, `detectLinuxDisplaySession`, `normalizeRect`, `computePolygonBounds`, `fitRulerToCanvas`, `snapPointToRuler`, `hitTestAnnotation`, `resolveVersionReleaseMetadata`, `isModifierOnlyKey`, `isPrintScreenKey`, `normalizeShortcutKey`, `formatShortcutBinding`, `parseShortcutString`, `isEditableElement`, `validateRecordedShortcut`, `matchesShortcutBinding`, `evaluateCaptureShortcut`, `textCalloutFontSize`, `stepBadgeRadius`, `getContrastingTextColor`, `computeStepNumbers`, `formatHexRgb`, `computeLoupeLayout`, `computeBeautifiedDimensions`).
-- **`src/utils/ocrRedact.ts`**: `parseOcrTsv`, `joinOcrWords`, `isSensitiveEmail`, `isSensitiveIpv4`, `isSensitivePhone`, `isSensitiveApiToken`, `findSensitiveOcrRegions`, `parseQrPayload`.
-- **`src/utils/canvasEffects.ts`**: `drawTextAnnotation`, `drawStepBadgeAnnotation`, `renderBeautifiedCanvas`, `sampleCanvasPixelHex`, `drawLoupeMagnifierPatch`, `createSimulatedRecordingBlob`.
-- **`src/utils/desktopScene.ts`**: `DESKTOP_WIDTH = 1120`, `DESKTOP_HEIGHT = 620`, `SIMULATED_WINDOWS`, `getSimulatedDesktopQrRegions`, `getSimulatedDesktopTextRegions`, `renderSimulatedDebianDesktop`, `extractSubCanvas`.
-- **`src/utils/debDownload.ts`**: `decodeBase64ToBytes`, `isValidDebianArchiveBytes`, `downloadVerifiedDebPackage` (throws `Error` on failed fallback fetch or invalid `ar` signature), `downloadVerifiedSha256Sums`.
-- **`src/App.tsx` & `src/components/*.tsx`**: `App`, `Header`, `CaptureOverlay`, `PinnedSnipCard`, `MIN_EDITOR_ZOOM = 0.25`, `MAX_EDITOR_ZOOM = 4`, `ExportFormat`, `SnipStudio`, `SESSION_PRESETS`, `DisplayDetectionPanel`, `GITHUB_REPO_URL`, `GITHUB_RELEASES_URL`, `DebReleaseSection`.
+- **`src/utils/snipEngine.ts` (`9` constants + `24` pure non-throwing functions)**:
+  - Constants: `LAUNCHER_WINDOW_WIDTH = 460`, `LAUNCHER_WINDOW_HEIGHT = 200`, `EDITOR_MIN_WIDTH = 560`, `EDITOR_MIN_HEIGHT = 380`, `EDITOR_CHROME_WIDTH = 48`, `EDITOR_CHROME_HEIGHT = 136`, `DEFAULT_CUSTOM_SHORTCUT: ShortcutBinding`, `SHORTCUT_PRESETS: ReadonlyArray<{ label: string; binding: ShortcutBinding }>`, `DEFAULT_BEAUTIFY_CONFIG: BeautifyConfig`.
+  - Functions:
+    - `computeSnipWindowDimensions(imageWidth: number, imageHeight: number, workareaWidth = 1920, workareaHeight = 1080): SnipWindowDimensions`
+    - `detectLinuxDisplaySession(env: LinuxEnvInput, bins: LinuxBinarySet): DetectedSessionResult`
+    - `normalizeRect(start: Point2D, end: Point2D, maxWidth: number, maxHeight: number): RectBounds`
+    - `computePolygonBounds(points: Point2D[], maxWidth: number, maxHeight: number): RectBounds | null`
+    - `fitRulerToCanvas(canvasWidth: number, canvasHeight: number, prev?: Partial<RulerState>): RulerState`
+    - `snapPointToRuler(point: Point2D, ruler: RulerState, snapThreshold = 18): Point2D`
+    - `hitTestAnnotation(point: Point2D, op: AnnotationOperation, threshold = 14): boolean`
+    - `resolveVersionReleaseMetadata(rawTagOrVersion: string): ReleaseVersionSync`
+    - `isModifierOnlyKey(key: string): boolean`
+    - `isPrintScreenKey(key: string, code?: string): boolean`
+    - `normalizeShortcutKey(key: string, code?: string): string`
+    - `formatShortcutBinding(binding: ShortcutBinding): string`
+    - `parseShortcutString(formatted: string): ShortcutBinding | null`
+    - `isEditableElement(target: { tagName?: string; isContentEditable?: boolean } | null | undefined): boolean`
+    - `validateRecordedShortcut(event: KeyboardEventLike): ShortcutValidationResult`
+    - `matchesShortcutBinding(event: KeyboardEventLike, binding: ShortcutBinding): boolean`
+    - `evaluateCaptureShortcut(event: KeyboardEventLike, options: CaptureShortcutCheckOptions): CaptureShortcutCheckResult`
+    - `textCalloutFontSize(strokeWidth: number): number`
+    - `stepBadgeRadius(strokeWidth: number): number`
+    - `getContrastingTextColor(hexColor: string): '#0f172a' | '#ffffff'`
+    - `computeStepNumbers(annotations: ReadonlyArray<AnnotationOperation>): Map<string, number>`
+    - `formatHexRgb(r: number, g: number, b: number): string`
+    - `computeLoupeLayout(cursorX: number, cursorY: number, viewportW: number, viewportH: number, loupeW = 176, loupeH = 176, offsetPx = 20): LoupeLayout`
+    - `computeBeautifiedDimensions(imageWidth: number, imageHeight: number, cfg: BeautifyConfig): { width: number; height: number }`
+- **`src/utils/ocrRedact.ts` (`8` non-throwing pure functions)**:
+  - `parseOcrTsv(tsv: string): OcrWordBox[]`
+  - `joinOcrWords(words: ReadonlyArray<OcrWordBox>): string`
+  - `isSensitiveEmail(s: string): boolean`
+  - `isSensitiveIpv4(s: string): boolean`
+  - `isSensitivePhone(s: string): boolean`
+  - `isSensitiveApiToken(s: string): boolean`
+  - `findSensitiveOcrRegions(words: ReadonlyArray<OcrWordBox>, maxWidth: number, maxHeight: number): SensitiveOcrMatch[]`
+  - `parseQrPayload(rawOutput: string): QrScanResult`
+- **`src/utils/canvasEffects.ts` (`1` type + `6` functions)**:
+  - `RecordFormat` (`'mp4' | 'webm' | 'gif'`)
+  - `drawTextAnnotation(ctx: CanvasRenderingContext2D, op: AnnotationOperation): void`
+  - `drawStepBadgeAnnotation(ctx: CanvasRenderingContext2D, op: AnnotationOperation, stepNumber: number): void`
+  - `renderBeautifiedCanvas(source: HTMLCanvasElement, cfg: BeautifyConfig): HTMLCanvasElement`
+  - `sampleCanvasPixelHex(canvas: HTMLCanvasElement, x: number, y: number): string`
+  - `drawLoupeMagnifierPatch(targetCanvas: HTMLCanvasElement, sourceCanvas: HTMLCanvasElement, pxX: number, pxY: number, zoomFactor = 8): void`
+  - `createSimulatedRecordingBlob(canvas: HTMLCanvasElement | null, format: RecordFormat): Promise<{ blob: Blob; filenameExt: string; mimeType: string }>`
+- **`src/utils/desktopScene.ts` (`3` constants + `4` functions)**:
+  - `DESKTOP_WIDTH = 1120`, `DESKTOP_HEIGHT = 620`, `SIMULATED_WINDOWS: SimulatedWindow[]`
+  - `getSimulatedDesktopQrRegions(version: string): DesktopQrRegion[]`
+  - `getSimulatedDesktopTextRegions(version: string, protocol: DisplayProtocol, desktopName: string, captureDriver: string): DesktopTextRegion[]`
+  - `renderSimulatedDebianDesktop(version: string, protocol: DisplayProtocol, desktopName: string, captureDriver: string): HTMLCanvasElement`
+  - `extractSubCanvas(source: HTMLCanvasElement, x: number, y: number, width: number, height: number): HTMLCanvasElement`
+- **`src/utils/debDownload.ts` (`4` functions, with `.deb` integrity exceptions)**:
+  - `decodeBase64ToBytes(base64: string): Uint8Array`
+  - `isValidDebianArchiveBytes(bytes: Uint8Array): boolean`
+  - `downloadVerifiedDebPackage(release: DebReleasePayload): Promise<void>` — throws `Error` if fallback HTTP `fetch(release.downloadPath)` returns `!res.ok` or if both decoded `debBase64` and fetched bytes fail `isValidDebianArchiveBytes()`
+  - `downloadVerifiedSha256Sums(release: DebReleasePayload): void`
+- **`src/App.tsx` & `src/components/*.tsx` (Components & Constants)**:
+  - `App(): JSX.Element` (default & named export)
+  - `Header: React.FC<{ version: string; onDownloadDeb: () => void }>`
+  - `CaptureOverlay: React.FC<CaptureOverlayProps>`
+  - `PinnedSnipCard: React.FC<PinnedSnipCardProps>`
+  - `MIN_EDITOR_ZOOM = 0.25`, `MAX_EDITOR_ZOOM = 4`, `ExportFormat`, `SnipStudio: React.FC<{ version: string; debFilename: string; sessionInfo: DetectedSessionResult }>`
+  - `SESSION_PRESETS: SessionPreset[]`, `DisplayDetectionPanel: React.FC<{ activePresetId: string; env: LinuxEnvInput; bins: LinuxBinarySet; detected: DetectedSessionResult; onSelectPreset: (preset: SessionPreset) => void; onChangeEnv: (next: LinuxEnvInput) => void; onChangeBins: (next: LinuxBinarySet) => void }>`
+  - `GITHUB_REPO_URL = 'https://github.com/ddastoor/SnipClip'`, `GITHUB_RELEASES_URL = 'https://github.com/ddastoor/SnipClip/releases'`, `DebReleaseSection: React.FC<{ release: DebReleasePayload }>`.
 
 ---
 
@@ -721,8 +861,8 @@ There are **no feature flags** in SnipClip. Every environment variable, build va
 
 ## 11. Error Handling, Resilience & Observability
 
-- **Native Exit Codes**: `/usr/bin/snipclip` exits **`1`** solely when `gtk_init_check` fails (`main.c:2384–2390`); all other CLI modes, missing optional helpers (`tesseract`, `zbarimg`, `wf-recorder`, `ffmpeg`), absent D-Bus `StatusNotifierWatcher`, and normal runs exit **`0`**.
-- **`stderr` Logging & GLib Filter (`main.c`)**: `3` `fprintf(stderr, <fmt>, <args>)` sites in `main.c` (`2222`, `2385`, `2420`); `quiet_monitorless_gdk_log` suppresses benign `gdk_monitor_get_scale_factor` messages when `n_monitors == 0`. All optional helper & GDBus failures degrade cleanly with zero `stderr` spam.
+- **Native Exit Codes**: `/usr/bin/snipclip` exits **`1`** solely when `gtk_init_check` fails (`main.c:2381–2387`); all other CLI modes, missing optional helpers (`tesseract`, `zbarimg`, `wf-recorder`, `ffmpeg`), absent D-Bus `StatusNotifierWatcher`, and normal runs exit **`0`**.
+- **`stderr` Logging & GLib Filter (`main.c`)**: `3` `fprintf(stderr, <fmt>, <args>)` sites in `main.c` (`2219–2224`, `2382–2385`, `2417–2421`); `quiet_monitorless_gdk_log` suppresses benign `gdk_monitor_get_scale_factor` messages when `n_monitors == 0`. All optional helper & GDBus failures degrade cleanly with zero `stderr` spam.
 - **Modal `GtkMessageDialog` Sites (`main.c`)**: `app_show_message_dialog` (`"%s"` format-safe) surfaces missing `tesseract`, missing `zbarimg`, empty QR scan, missing `wf-recorder`/`ffmpeg`, recorder spawn/save `GError`, Wayland/desktop capture failure, and image open/save `GError`, plus `GTK_MESSAGE_QUESTION` overwrite confirmation and About/Diagnostics dialog.
 - **X11 & Web Resilience**: Scoped `XSetErrorHandler` traps around `_NET_CLIENT_LIST_STACKING` and `XGrabKey`; `try/catch` around `localStorage` and `navigator.clipboard`; honest Web clipboard fallback statuses (`copy-fallback-status`, `ocr-fallback-status`, `qr-copy-fallback`, `capture-loupe-status`); deterministic `jsdom`-safe `createSimulatedRecordingBlob` fallback; and `debDownload.ts` base64-to-`fetch` fallback.
 
